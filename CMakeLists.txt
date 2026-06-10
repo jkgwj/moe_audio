@@ -25,14 +25,16 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/bin/lib/$<CONFIG>)
 add_library(global_includes INTERFACE)
 target_include_directories(global_includes INTERFACE
     ${CMAKE_SOURCE_DIR}/include  # 主项目头文件目录
+    ${CMAKE_SOURCE_DIR}/include/ll_moe_log # ll_moe_log模块头文件目录
     ${CMAKE_SOURCE_DIR}/libs/SDL3/include  # SDL_image头文件目录
     ${CMAKE_SOURCE_DIR}/libs/MoePack/MoeUnpack  # MoeUNPack头文件目录
+    
     # miniaudio头文件目录
     ${CMAKE_SOURCE_DIR}/libs/miniaudio # miniaudio头文件目录
     ${CMAKE_SOURCE_DIR}/libs/miniaudio/extras # miniaudio/extras头文件目录
      # spdlog头文件目录
-    ${CMAKE_SOURCE_DIR}/libs/include
-    ${CMAKE_SOURCE_DIR}/libs/include/spdlog
+    ${CMAKE_SOURCE_DIR}/libs/spdlog/include
+    ${CMAKE_SOURCE_DIR}/libs/spdlog/include/spdlog
     # json头文件目录
     ${CMAKE_SOURCE_DIR}/libs/json/include
 )

@@ -1,4 +1,4 @@
-﻿#include "rimer/Timer.h"
+﻿#include "timer/Timer.h"
 void Timer::set_callback(std::function<void()> call_back) {
 	this->callback = call_back;
 }
