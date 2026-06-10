@@ -27,18 +27,19 @@ target_include_directories(global_includes INTERFACE
     ${CMAKE_SOURCE_DIR}/include  # 主项目头文件目录
     ${CMAKE_SOURCE_DIR}/libs/SDL3/include  # SDL_image头文件目录
     ${CMAKE_SOURCE_DIR}/libs/MoePack/MoeUnpack  # MoeUNPack头文件目录
+    # miniaudio头文件目录
     ${CMAKE_SOURCE_DIR}/libs/miniaudio # miniaudio头文件目录
     ${CMAKE_SOURCE_DIR}/libs/miniaudio/extras # miniaudio/extras头文件目录
      # spdlog头文件目录
-    ${CMAKE_SOURCE_DIR}/include/spdlog_inc
-    ${CMAKE_SOURCE_DIR}/include/spdlog_inc/spdlog
+    ${CMAKE_SOURCE_DIR}/libs/include
+    ${CMAKE_SOURCE_DIR}/libs/include/spdlog
     # json头文件目录
     ${CMAKE_SOURCE_DIR}/libs/json/include
 )
 
 
 # -------------------- 第三方库 ------------------------
-add_subdirectory(libs/SDL)
+add_subdirectory(libs/SDL3)
 set(MOE_BUILD_STATIC ON)
 add_subdirectory(libs/MoePack)
 

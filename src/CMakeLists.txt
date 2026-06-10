@@ -5,9 +5,9 @@ add_subdirectory(timer)
 
 set(MOE_AUDIO_SOURCES
     # audio 模块核心
-    audio/src/audio_engine.cpp
-    audio/src/audio_command.cpp
-    audio/src/effect_chain.cpp
+    engine/audio_engine.cpp
+    engine/audio_command.cpp
+    engine/effect_chain.cpp
 
     # audio 数据
     engine/audio_data/pcm_audio_data.cpp
@@ -30,8 +30,8 @@ set(MOE_AUDIO_SOURCES
     audio_data_manager/audio_data_manager.cpp
     audio_data_manager/audio_resource_manifest.cpp
     audio_data_manager/moe_decoder.cpp
-    audio_data_manager/miniaudio_impl.c
-    audio_data_manager/stb_vorbis_impl.c
+    audio_data_manager/libs_impl/miniaudio_impl.c
+    audio_data_manager/libs_impl/stb_vorbis_impl.c
 )
 
 if(MOE_BUILD_STATIC)
