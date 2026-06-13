@@ -1,42 +1,74 @@
-#pragma once
+﻿#pragma once
 #include "audio_base.h"
 #include <atomic>
 #include <memory>
 
-// 流式音频数据抽象基类
-// 数据不从内存一次性读取，而是从外部源 (磁盘/网络/生成器) 逐块获取
-// 每次 Play 创建新实例 (每个实例有独立的读写位置)
-// read_frames() 忽略 start_frame 参数，从内部当前位置顺序读取
+// ========================================================================
+// StreamAudioData — 流式音频数据抽象基类
+//
+// 数据不会一次性全量载入内存，按需从外部数据源逐块读取。
+// 支持磁盘文件、网络流、实时生成音频等场景；每次播放通过 clone()
+// 创建独立实例，每个实例拥有专属读写位置与状态。
+// 接口约定：read_frames 会忽略 start_frame 参数，始终从当前流位置顺序读取。
+// ========================================================================
 class StreamAudioData : public AudioBase {
 public:
+    /**
+     * @brief 虚析构函数，保证派生类资源正常释放
+     */
     ~StreamAudioData() override = default;
 
-    // 打开数据源
+    /**
+     * @brief 打开音频数据源，初始化流状态
+     * @return 打开成功返回 true，失败返回 false
+     */
     virtual bool open() = 0;
 
-    // 关闭数据源
+    /**
+     * @brief 关闭音频数据源，重置流状态
+     */
     virtual void close() = 0;
 
-    // 是否已到达数据末尾
+    /**
+     * @brief 判断音频流是否已经读取到末尾
+     * @return 到达流末尾返回 true，否则返回 false
+     */
     virtual bool is_eof() const = 0;
 
-    // 跳转到指定帧 (返回实际跳转到的帧号，失败返回 -1)
+    /**
+     * @brief 将音频流跳转到指定帧位置
+     * @param frame 目标帧索引
+     * @return 实际跳转至的帧编号，跳转失败返回 -1
+     */
     virtual int64_t seek_frame(uint64_t frame) = 0;
 
-    // read_frames: 从内部当前位置顺序读取，忽略 start_frame
-    // 流式实现中 start_frame 参数无意义 (数据是顺序流)
+    /**
+     * @brief 顺序读取音频帧，流式模式下忽略 start_frame 参数
+     * @param buffer 接收音频数据的目标缓冲区
+     * @param frame_count 需要读取的帧数量
+     * @param start_frame 起始帧位置，流式流该参数无效
+     * @return 实际成功读取的帧数量
+     */
     uint64_t read_frames(void* buffer, uint64_t frame_count,
-                         uint64_t start_frame = 0) override = 0;
+        uint64_t start_frame = 0) override = 0;
 
-    // 获取当前读取位置 (帧)
+    /**
+     * @brief 获取当前流的读取帧位置
+     * @return 当前帧索引
+     */
     uint64_t get_current_frame() const { return current_frame_.load(); }
 
-    // 重置到音频起始位置，loop 绕回时由引擎调用
+    /**
+     * @brief 重置音频流到起始位置，循环播放时由引擎主动调用
+     */
     void restart() override { seek_frame(0); }
 
-    // 克隆: 每次 Play 需要独立实例 (独立读写位置)
+    /**
+     * @brief 克隆当前音频流实例，生成拥有独立读写状态的新对象
+     * @return 流式音频对象独占智能指针
+     */
     virtual std::unique_ptr<StreamAudioData> clone() const = 0;
 
 protected:
-    std::atomic<uint64_t> current_frame_{ 0 };
+    std::atomic<uint64_t> current_frame_{ 0 };  // 当前读取帧位置（原子变量，保证多线程安全）
 };
