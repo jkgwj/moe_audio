@@ -5,6 +5,7 @@ add_subdirectory(timer)
 
 set(MOE_AUDIO_SOURCES
     # audio 模块核心
+    moe_audio.cpp
     engine/audio_engine.cpp
     engine/audio_command.cpp
     engine/effect_chain.cpp
