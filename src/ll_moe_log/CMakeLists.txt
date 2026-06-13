@@ -16,9 +16,9 @@ add_library(${MODULE_NAME} STATIC
 # 链接依赖库
 target_link_libraries(${MODULE_NAME}
     PRIVATE
-        	   
+
     PUBLIC
-        global_compile_options
-        global_includes   
+        moe_audio_compile_options
+        moe_audio_includes
 
 )

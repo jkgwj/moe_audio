@@ -1,7 +1,11 @@
 ﻿
-#--- 子模块 ---
-add_subdirectory(ll_moe_log)
-add_subdirectory(timer)
+#--- 子模块 (条件化: 上层已有则跳过编译) ---
+if(MOE_AUDIO_BUNDLED_LL_MOE_LOG)
+    add_subdirectory(ll_moe_log)
+endif()
+if(MOE_AUDIO_BUNDLED_TIMER)
+    add_subdirectory(timer)
+endif()
 
 set(MOE_AUDIO_SOURCES
     # audio 模块核心
@@ -44,8 +48,8 @@ endif()
 
 # --- 依赖 ---
 target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE
-    global_includes
-    global_compile_options
+    moe_audio_includes
+    moe_audio_compile_options
     timer
     ll_moe_log
     SDL3::SDL3
