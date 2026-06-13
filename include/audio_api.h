@@ -28,6 +28,8 @@
 
 // 引擎
 #include "audio_engine.h"
+//资源管理器
+#include "audio_data_manager.h"
 
 // 字符串命令 (受 AUDIO_ENABLE_COMMAND 控制)
 #ifdef AUDIO_ENABLE_COMMAND
