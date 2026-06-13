@@ -20,49 +20,77 @@ set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/bin/lib/$<CONFIG>)
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/bin/lib/$<CONFIG>)
 
 
+# 选项: 内置库 / 上层提供
+# 默认全部 ON (向后兼容); 上层已有对应库时设为 OFF 避免重复编译
 
-# 设置头文件目录
-add_library(global_includes INTERFACE)
-target_include_directories(global_includes INTERFACE
-    ${CMAKE_SOURCE_DIR}/include  # 主项目头文件目录
-    ${CMAKE_SOURCE_DIR}/include/ll_moe_log # ll_moe_log模块头文件目录
-    ${CMAKE_SOURCE_DIR}/libs/SDL3/include  # SDL_image头文件目录
-    ${CMAKE_SOURCE_DIR}/libs/MoePack/MoeUnpack  # MoeUNPack头文件目录
-    
-    # miniaudio头文件目录
-    ${CMAKE_SOURCE_DIR}/libs/miniaudio # miniaudio头文件目录
-    ${CMAKE_SOURCE_DIR}/libs/miniaudio/extras # miniaudio/extras头文件目录
-     # spdlog头文件目录
-    ${CMAKE_SOURCE_DIR}/libs/spdlog/include
-    ${CMAKE_SOURCE_DIR}/libs/spdlog/include/spdlog
-    # json头文件目录
-    ${CMAKE_SOURCE_DIR}/libs/json/include
+option(MOE_AUDIO_BUNDLED_SDL3       "Use bundled SDL3"       ON)
+option(MOE_AUDIO_BUNDLED_MOEPACK    "Use bundled MoePack"    ON)
+option(MOE_AUDIO_BUNDLED_SPDLOG     "Use bundled spdlog"     ON)
+option(MOE_AUDIO_BUNDLED_JSON       "Use bundled json"       ON)
+option(MOE_AUDIO_BUNDLED_LL_MOE_LOG "Use bundled ll_moe_log" ON)
+option(MOE_AUDIO_BUNDLED_TIMER      "Use bundled timer"      ON)
+option(MOE_AUDIO_BUILD_TESTS        "Build test executables" ON)
+
+
+add_library(moe_audio_includes INTERFACE)
+target_include_directories(moe_audio_includes INTERFACE
+    ${CMAKE_SOURCE_DIR}/include
+    ${CMAKE_SOURCE_DIR}/include/ll_moe_log
+)
+
+# SDL3
+if(MOE_AUDIO_BUNDLED_SDL3)
+    add_subdirectory(libs/SDL3)
+    target_include_directories(moe_audio_includes INTERFACE
+        ${CMAKE_SOURCE_DIR}/libs/SDL3/include
+    )
+endif()
+
+# MoePack
+if(MOE_AUDIO_BUNDLED_MOEPACK)
+    set(MOE_BUILD_STATIC ON)
+    add_subdirectory(libs/MoePack)
+    target_include_directories(moe_audio_includes INTERFACE
+        ${CMAKE_SOURCE_DIR}/libs/MoePack/MoeUnpack
+    )
+endif()
+
+# spdlog (header-only)
+if(MOE_AUDIO_BUNDLED_SPDLOG)
+    target_include_directories(moe_audio_includes INTERFACE
+        ${CMAKE_SOURCE_DIR}/libs/spdlog/include
+        ${CMAKE_SOURCE_DIR}/libs/spdlog/include/spdlog
+    )
+endif()
+
+# nlohmann/json (header-only)
+if(MOE_AUDIO_BUNDLED_JSON)
+    target_include_directories(moe_audio_includes INTERFACE
+        ${CMAKE_SOURCE_DIR}/libs/json/include
+    )
+endif()
+
+# miniaudio — 始终 bundled (源码已编入 MOE_AUDIO_SOURCES)
+target_include_directories(moe_audio_includes INTERFACE
+    ${CMAKE_SOURCE_DIR}/libs/miniaudio
+    ${CMAKE_SOURCE_DIR}/libs/miniaudio/extras
 )
 
 
-# -------------------- 第三方库 ------------------------
-add_subdirectory(libs/SDL3)
-set(MOE_BUILD_STATIC ON)
-add_subdirectory(libs/MoePack)
-
-# -------------------------------------------------------
-
-
-# 全局编译选项
-add_library(global_compile_options INTERFACE)
+add_library(moe_audio_compile_options INTERFACE)
 if(MSVC)
-    target_compile_options(global_compile_options INTERFACE
+    target_compile_options(moe_audio_compile_options INTERFACE
         /utf-8
         /D_UNICODE
         /DUNICODE
         /MP  # 多处理器编译
     )
 else()
-    target_compile_options(global_compile_options INTERFACE
+    target_compile_options(moe_audio_compile_options INTERFACE
         -finput-charset=UTF-8
         -fexec-charset=UTF-8
     )
-    target_compile_definitions(global_compile_options INTERFACE
+    target_compile_definitions(moe_audio_compile_options INTERFACE
         _LARGEFILE64_SOURCE
         _FILE_OFFSET_BITS=64
     )
@@ -71,3 +99,8 @@ endif()
 
 # 添加子项目
 add_subdirectory(src)
+
+# 添加测试 (上层可设 MOE_AUDIO_BUILD_TESTS=OFF 跳过)
+if(MOE_AUDIO_BUILD_TESTS)
+    add_subdirectory(test)
+endif()
