@@ -9,44 +9,44 @@
 #include <mutex>
 #include <memory>
 
-// 音频通道: 表示一个正在播放或可播放的声音槽位
-// 每个 channel 持有独立的 SDL_AudioStream (预创建，引擎管理生命周期)
-// 音频数据源分两种:
-//   shared_audio_data: PCMAudioData 共享指针 (缓存中一份，多 channel 可同时读取)
-//   stream_data: 流式数据独占所有权 (每次 Play 创建新实例)
+// ========================================================================
+// AudioChannel — 音频播放通道
+//
+// 对应独立的声音播放槽位，引擎统一管理内部 SDL_AudioStream 生命周期。
+// 支持两类音频数据源：
+// 1. 共享PCM数据：多通道可同时读取，通道仅持有指针，不管理资源；
+// 2. 独占流式数据：每次播放创建独立实例，通道拥有对象所有权。
+// 集成播放状态、音量、循环、同步回调、单通道音效链、淡出标记等能力。
+// ========================================================================
 struct AudioChannel {
-    // 资源标识
-    AudioKey audio_key;
+    AudioKey audio_key;                                 // 音频资源唯一标识
 
-    // 音频数据源
-    AudioBase* shared_audio_data = nullptr;         // PCMAudioData (共享，不拥有)
-    std::unique_ptr<StreamAudioData> stream_data;   // 流式数据 (独占所有权)
+    AudioBase* shared_audio_data = nullptr;             // 共享PCM音频数据，不持有所有权
+    std::unique_ptr<StreamAudioData> stream_data;       // 独占流式音频数据，持有所有权
 
-    // SDL 音频流 (预创建，引擎统一管理，不拥有)
-    SDL_AudioStream* stream = nullptr;
-    bool stream_bound = false;  // 当前是否已绑定到设备
+    SDL_AudioStream* stream = nullptr;                  // SDL原生音频流，由引擎统一管理
+    bool stream_bound = false;                          // 标记音频流是否已绑定音频设备
 
-    // 播放状态
-    std::atomic<MOE_AudioState> state{ MOE_AudioState::Stoped };
-    std::atomic<bool> is_active{ false };
-    std::atomic<float> volume{ 1.0f };
-    std::atomic<uint64_t> read_position{ 0 };
-    std::atomic<uint64_t> samples_played{ 0 };
-    std::atomic<int> loop_count{ 1 };
-    std::atomic<int> current_loop{ 0 };
+    std::atomic<MOE_AudioState> state{ MOE_AudioState::Stoped }; // 当前播放状态
+    std::atomic<bool> is_active{ false };               // 通道是否处于激活播放状态
+    std::atomic<float> volume{ 1.0f };                  // 播放音量系数
+    std::atomic<uint64_t> read_position{ 0 };            // 当前读取帧位置
+    std::atomic<uint64_t> samples_played{ 0 };          // 已播放采样总数
+    std::atomic<int> loop_count{ 1 };                   // 总循环次数
+    std::atomic<int> current_loop{ 0 };                 // 当前循环次数
 
-    // 同步回调
-    std::queue<_AudioSyncfunc> sync_queue;
-    std::vector<_AudioSyncfunc> pending_callbacks;  // 负数回调 (播放结束时触发)
-    std::mutex queue_mutex;
+    std::queue<_AudioSyncfunc> sync_queue;              // 实时同步回调队列
+    std::vector<_AudioSyncfunc> pending_callbacks;      // 播放结束延迟回调列表
+    std::mutex queue_mutex;                             // 回调队列访问互斥锁
 
-    // Per-channel 效果链 (在 SDL stream GetCallback 中应用)
-    EffectChain pre_effects;
+    EffectChain pre_effects;                            // 单通道前置音效处理链
 
-    // 淡出完成标记 (FadeOutEffect 回调设置，引擎检查后暂停)
-    std::atomic<bool> fade_out_done{ false };
+    std::atomic<bool> fade_out_done{ false };           // 淡出效果完成标记
 
-    // 检查该 channel 当前是否有有效的音频数据
+    /**
+     * @brief 检查当前通道是否具备有效音频数据源
+     * @return 存在有效数据返回 true，否则返回 false
+     */
     bool is_valid() const {
         if (shared_audio_data) {
             return shared_audio_data->is_valid();
@@ -57,13 +57,19 @@ struct AudioChannel {
         return false;
     }
 
-    // 获取当前活跃的 AudioBase (不管哪种类型)
+    /**
+     * @brief 获取当前正在使用的音频数据源基类指针
+     * @return 活跃音频数据对象指针
+     */
     AudioBase* get_active_data() const {
         if (stream_data) return stream_data.get();
         return shared_audio_data;
     }
 
-    // 清理 channel 状态 (停止播放时调用)
+    /**
+     * @brief 清空通道所有状态与资源，停止播放时调用
+     * 重置标识、清空回调队列、复位音效链与播放参数
+     */
     void clear() {
 #if USE_STRING_AUDIO_KEY
         audio_key.clear();

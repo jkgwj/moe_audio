@@ -7,14 +7,9 @@
 #include <chrono>
 #include <cstring>
 
-AudioEngine* AudioEngine::instance = nullptr;
-
 AudioEngine* AudioEngine::Instance() {
-    if (instance == nullptr) {
-        instance = new AudioEngine();
-        LL_MOE_CORE_INFO("AudioEngine::Instance: 音频引擎已创建");
-    }
-    return instance;
+    static AudioEngine instance;  // C++11 保证线程安全
+    return &instance;
 }
 
 AudioEngine::AudioEngine() {

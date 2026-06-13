@@ -1,47 +1,89 @@
-#pragma once
+﻿#pragma once
 #include <SDL3/SDL.h>
 #include <functional>
 #include <queue>
 #include <string>
 
-// 音频资源键类型: 0=int, 1=string
+// ========================================================================
+// 音频基础类型定义
+//
+// 包含音频资源键类型、播放状态枚举、同步回调结构体、音频附加信息结构体。
+// 通过宏 USE_STRING_AUDIO_KEY 可切换资源键为整型或字符串类型，
+// 统一定义音频模块通用数据结构，供全音频组件依赖使用。
+// ========================================================================
+
+// 音频资源键类型切换宏：0 = 整型键，1 = 字符串键
 #define USE_STRING_AUDIO_KEY 0
 
 #if USE_STRING_AUDIO_KEY
+/** 音频资源唯一标识，当前配置为字符串类型 */
 using AudioKey = std::string;
 #else
+/** 音频资源唯一标识，当前配置为整型 */
 using AudioKey = int;
 #endif
 
-// 音频播放状态
+/**
+ * @brief 音频播放状态枚举
+ * 标识音频资源/播放通道当前所处工作状态
+ */
 enum class MOE_AudioState {
-    NotLoaded,  // 引擎内不存在该资源 (未缓存、未播放过)
-    Playing,    // 正在播放
-    Paused,     // 已暂停 (进度保留)
-    Stoped,     // 已停止 (进度重置)
-    Completed,  // 播放完成 (进度停留在末尾)
-    Error       // 异常状态
+    NotLoaded,  // 资源未加载：引擎缓存与通道中均无该音频数据
+    Playing,    // 正常播放中
+    Paused,     // 已暂停：播放进度保留，可继续播放
+    Stoped,     // 已停止：播放进度重置至起始位置
+    Completed,  // 播放完成：音频播放至末尾，进度保留
+    Error       // 异常状态：加载/解码/播放出现错误
 };
 
-// 定时同步回调
+// ========================================================================
+// _AudioSyncfunc — 音频同步回调结构体
+//
+// 支持两类回调：定时触发回调、播放结束回调。
+// 通过成员 ms 的正负区分类型：大于等于 0 为定时回调，小于 0 为结束回调。
+// ========================================================================
 struct _AudioSyncfunc {
-    int ms = 0;                      // >=0: 定时回调, <0: 播放结束回调
-    std::function<void()> call_back; // 回调函数
+    int ms = 0;                      // 触发时间(毫秒)，>=0 定时回调，<0 播放结束回调
+    std::function<void()> call_back; // 回调执行函数
 
+    /**
+     * @brief 默认构造函数
+     */
     _AudioSyncfunc() = default;
+
+    /**
+     * @brief 带参数构造函数
+     * @param _ms 回调触发时间标识
+     * @param _cb 回调函数实例
+     */
     _AudioSyncfunc(int _ms, std::function<void()> _cb)
-        : ms(_ms), call_back(std::move(_cb)) {}
+        : ms(_ms), call_back(std::move(_cb)) {
+    }
 };
 
-// 音频信息 (附加在 AudioBase 上)
+// ========================================================================
+// MOE_AudioInfo — 音频附加信息结构体
+//
+// 挂载在 AudioBase 上的扩展数据，包含播放抢占标记、同步回调队列，
+// 提供快捷接口添加回调、设置抢占属性。
+// ========================================================================
 struct MOE_AudioInfo {
-    bool is_cover = false;                       // true: 同一 channel 新播放可打断旧播放
-    std::queue<_AudioSyncfunc> sync_func_queue;  // 回调队列
+    bool is_cover = false;                       // 抢占标记：true 新播放可打断同通道旧音频
+    std::queue<_AudioSyncfunc> sync_func_queue;  // 同步回调任务队列
 
+    /**
+     * @brief 向回调队列添加一条同步回调
+     * @param ms 回调触发时间标识
+     * @param call_back 待执行的回调函数
+     */
     void add_sync(int ms, std::function<void()> call_back) {
-        sync_func_queue.push({ms, std::move(call_back)});
+        sync_func_queue.push({ ms, std::move(call_back) });
     }
 
+    /**
+     * @brief 设置音频抢占属性
+     * @param val true 允许新播放打断当前音频，false 禁止打断
+     */
     void set_can_cover(bool val) {
         is_cover = val;
     }

@@ -22,8 +22,6 @@ static SDL_AudioFormat _to_sdl_format(MOE_AudioFormat format) {
     return SDL_AUDIO_F32;
 }
 
-AudioDataManager* AudioDataManager::instance = nullptr;
-
 AudioDataManager::AudioDataManager() {
     // 设置1分钟过期计时器
     eviction_timer_.set_wait_time(1 * 60 * 1000);
@@ -38,10 +36,8 @@ AudioDataManager::~AudioDataManager() {
 }
 
 AudioDataManager* AudioDataManager::Instance() {
-    if (instance == nullptr) {
-        instance = new AudioDataManager();
-    }
-    return instance;
+    static AudioDataManager instance;  // C++11 保证线程安全
+    return &instance;
 }
 
 void AudioDataManager::Free() {

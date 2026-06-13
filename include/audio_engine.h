@@ -19,171 +19,533 @@
 // 前向声明
 class AudioDataManager;
 
-// 音频引擎: SDL3 多流模型，32 通道独立 SDL_AudioStream
-// 上层只需通过 audio_api.h 使用 AudioPlayer 接口
+// ========================================================================
+// AudioEngine — 音频引擎核心类
+//
+// 基于 SDL3 多音频流模型实现，固定支持 32 路独立播放通道，每路通道
+// 绑定专属 SDL_AudioStream，实现多声音并发播放。
+// 内部架构：
+// 1. 独立命令处理线程：所有播放/暂停/音量等指令进入队列异步执行，避免阻塞主线程；
+// 2. SDL 音频回调：负责音频数据读取、单通道音效处理、硬件混音前全局后处理；
+// 3. 资源联动：与 AudioDataManager 配合完成音频资源加载、缓存、淘汰清理；
+// 4. 音效系统：区分「单通道前置音效」与「全局混音后音效」，支持动态增删音效；
+// 5. 辅助能力：播放淡出、定时同步回调、播放状态查询、位置/时长统计等。
+//
+// 使用约定：上层业务请勿直接调用本类接口，统一通过 audio_api.h 提供的
+// AudioPlayer 封装类进行操作。
+// ========================================================================
 class AudioEngine {
 public:
-    // 单例
+    /**
+     * @brief 获取音频引擎全局单例实例
+     * @return 音频引擎单例指针
+     */
     static AudioEngine* Instance();
 
-    // 依赖注入: 设置数据管理器
+    /**
+     * @brief 注入音频数据管理器，建立资源依赖关系
+     * @param manager 音频资源管理器实例指针
+     */
     void set_data_manager(AudioDataManager* manager);
-    // 由 DataManager 在回收资源前调用，清除引擎侧的残留指针
+
+    /**
+     * @brief 资源淘汰回调接口
+     * 由 AudioDataManager 在回收音频资源前调用，用于清理引擎内残留资源指针
+     * @param key 待回收音频资源唯一标识
+     */
     void on_resource_evicting(AudioKey key);
 
-    // 播放控制 (AudioKey 为 int 或 string，由 USE_STRING_AUDIO_KEY 控制)
-    void Play(AudioKey key, int channel);
+    /**
+     * @brief 在指定通道播放音频
+     * @param key 音频资源唯一标识
+     * @param channel 目标播放通道编号
+     */
     void Play(AudioKey key);
+
+    /**
+     * @brief 自动分配空闲通道播放音频
+     * @param key 音频资源唯一标识
+     */
+    void Play(AudioKey key, int channel);
+
+    /**
+     * @brief 扩展播放接口：指定通道 + 自定义循环次数
+     * @param key 音频资源唯一标识
+     * @param channel 目标播放通道编号
+     * @param loop_count 循环播放次数
+     */
     void Play_ex(AudioKey key, int channel, int loop_count);
+
+    /**
+     * @brief 扩展播放接口：自动分配通道 + 自定义循环次数
+     * @param key 音频资源唯一标识
+     * @param loop_count 循环播放次数
+     */
     void Play_ex(AudioKey key, int loop_count);
+
+    /**
+     * @brief 根据音频标识停止对应所有播放通道
+     * @param key 音频资源唯一标识
+     */
     void Stop(AudioKey key);
+
+    /**
+     * @brief 停止指定通道的音频播放
+     * @param channel 目标通道编号
+     */
     void StopChannel(int channel);
+
+    /**
+     * @brief 根据音频标识暂停对应播放通道
+     * @param key 音频资源唯一标识
+     */
     void Paused(AudioKey key);
+
+    /**
+     * @brief 暂停指定通道的音频播放
+     * @param channel 目标通道编号
+     */
     void PauseChannel(int channel);
+
+    /**
+     * @brief 清空指定通道所有状态、资源与回调
+     * @param id 目标通道编号
+     */
     void clear_channel(int id);
+
+    /**
+     * @brief 查询指定音频资源的当前播放状态
+     * @param key 音频资源唯一标识
+     * @return 音频状态枚举(播放/暂停/停止等)
+     */
     MOE_AudioState get_state(AudioKey key);
+
+    /**
+     * @brief 查询指定通道的当前播放状态
+     * @param channel 目标通道编号
+     * @return 音频状态枚举(播放/暂停/停止等)
+     */
     MOE_AudioState get_channel_state(int channel);
+
+    /**
+     * @brief 设置指定音频资源的播放音量
+     * @param key 音频资源唯一标识
+     * @param dst 目标音量系数，取值范围 0.0 ~ 1.0
+     */
     void set_volume(AudioKey key, float dst);
+
+    /**
+     * @brief 设置指定通道的播放音量
+     * @param channel 目标通道编号
+     * @param dst 目标音量系数，取值范围 0.0 ~ 1.0
+     */
     void set_channel_volume(int channel, float dst);
+
+    /**
+     * @brief 获取指定音频资源的当前音量
+     * @param key 音频资源唯一标识
+     * @return 当前音量系数
+     */
     float get_volume(AudioKey key);
+
+    /**
+     * @brief 获取指定通道的当前音量
+     * @param channel 目标通道编号
+     * @return 当前音量系数
+     */
     float get_channel_volume(int channel);
+
+
+    /**
+     * @brief 设置指定音频资源的循环播放次数
+     * @param key 音频资源唯一标识
+     * @param loop_count 目标循环次数
+     */
     void set_loop_count(AudioKey key, int loop_count);
+
+    /**
+     * @brief 获取指定音频资源的循环播放次数
+     * @param key 音频资源唯一标识
+     * @return 当前设置的循环次数
+     */
     int get_loop_count(AudioKey key);
+
+    /**
+     * @brief 获取指定通道的循环播放次数
+     * @param channel 目标通道编号
+     * @return 当前设置的循环次数
+     */
     int get_channel_loop_count(int channel);
+
+    /**
+     * @brief 根据资源标识获取对应的音频数据对象
+     * @param key 音频资源唯一标识
+     * @return 音频基类指针，未找到返回 nullptr
+     */
     AudioBase* get_data(AudioKey key);
+
+    /**
+     * @brief 根据资源标识获取当前所在播放通道编号
+     * @param key 音频资源唯一标识
+     * @return 通道编号，无对应通道返回 -1
+     */
     int get_channel(AudioKey key);
+
+    /**
+     * @brief 根据通道编号获取绑定的音频资源标识
+     * @param channel 目标通道编号
+     * @return 音频资源标识
+     */
     AudioKey get_key(int channel);
+
+    /**
+     * @brief 获取指定音频资源的当前播放帧位置
+     * @param key 音频资源唯一标识
+     * @return 当前读取帧索引
+     */
     uint64_t get_position(AudioKey key);
+
+    /**
+     * @brief 获取指定通道的当前播放帧位置
+     * @param channel 目标通道编号
+     * @return 当前读取帧索引
+     */
     uint64_t get_channel_position(int channel);
+
+    /**
+     * @brief 获取指定音频资源已播放时长(毫秒)
+     * @param key 音频资源唯一标识
+     * @return 已播放毫秒数
+     */
     int get_time_ms(AudioKey key);
+
+    /**
+     * @brief 获取指定通道已播放时长(毫秒)
+     * @param channel 目标通道编号
+     * @return 已播放毫秒数
+     */
     int get_channel_time_ms(int channel);
+
+    /**
+     * @brief 获取指定音频资源总时长(毫秒)
+     * @param key 音频资源唯一标识
+     * @return 音频总毫秒数
+     */
     int get_duration_ms(AudioKey key);
+
+    /**
+     * @brief 获取指定通道绑定音频的总时长(毫秒)
+     * @param channel 目标通道编号
+     * @return 音频总毫秒数
+     */
     int get_channel_duration_ms(int channel);
+
+
+    /**
+     * @brief 判断指定音频资源是否正在播放
+     * @param key 音频资源唯一标识
+     * @return 正在播放返回 true，暂停/停止返回 false
+     */
     bool is_playing(AudioKey key);
+
+    /**
+     * @brief 判断指定通道是否正在播放
+     * @param channel 目标通道编号
+     * @return 正在播放返回 true，暂停/停止返回 false
+     */
     bool is_channel_playing(int channel);
+
+    /**
+     * @brief 释放音频引擎所有资源、停止线程与音频设备
+     */
     void Free();
 
-    // 音效: per-channel 效果链
-    // 按 key 添加/清理 — key 未在播放时 warn + 丢弃
+
+    /**
+     * @brief 为指定音频资源所在通道添加音效
+     * 资源未播放时仅打印警告并丢弃该音效
+     * @param key 音频资源唯一标识
+     * @param effect 音效对象独占指针
+     */
     void add_effect(AudioKey key, std::unique_ptr<AudioEffect> effect);
+
+    /**
+     * @brief 清空指定音频资源所在通道的所有音效
+     * @param key 音频资源唯一标识
+     */
     void clear_effects(AudioKey key);
-    // 按 channel 添加/清理 — channel 未播放也保留效果，等待下次 Play 生效
+
+    /**
+     * @brief 直接为指定通道添加音效
+     * 通道未播放时保留音效，下次播放自动生效
+     * @param channel 目标通道编号
+     * @param effect 音效对象独占指针
+     */
     void add_effect_to_channel(int channel, std::unique_ptr<AudioEffect> effect);
+
+    /**
+     * @brief 清空指定通道的所有音效
+     * @param channel 目标通道编号
+     */
     void clear_channel_effects(int channel);
-    // 淡出并在完成后自动暂停
+
+    /**
+     * @brief 音频淡出：渐变降低音量，完成后自动暂停
+     * @param key 音频资源唯一标识
+     * @param duration_ms 淡出过渡时长，单位毫秒，默认 500ms
+     */
     void fade_out(AudioKey key, int duration_ms = 500);
+
+    /**
+     * @brief 指定通道执行音频淡出，完成后自动暂停
+     * @param channel 目标通道编号
+     * @param duration_ms 淡出过渡时长，单位毫秒，默认 500ms
+     */
     void fade_out_channel(int channel, int duration_ms = 500);
-    // 音效: 全局 post-mix 效果链
+
+    /**
+     * @brief 添加全局混音后音效（所有通道混音完成后统一处理）
+     * @param effect 音效对象独占指针
+     */
     void add_global_effect(std::unique_ptr<AudioEffect> effect);
+
+    /**
+     * @brief 清空所有全局混音后音效
+     */
     void clear_global_effects();
 
-    // PostMix 回调 (SDL 混音后、输出前触发)
-    // buffer: F32 交织格式，可原地修改
+
+    /**
+     * @brief 混音后回调函数类型
+     * 在 SDL 完成多通道混音、输出至硬件前触发；缓冲区为 F32 交织格式，支持原地修改
+     * @param buffer 混音后音频缓冲区
+     * @param frames 音频帧数
+     * @param channels 总声道数
+     * @param sample_rate 采样率
+     */
     using PostMixCallback = std::function<void(float* buffer, int frames,
-                                                int channels, int sample_rate)>;
+        int channels, int sample_rate)>;
+
+    /**
+     * @brief 设置全局混音后回调
+     * @param callback 回调函数实例
+     */
     void set_postmix_callback(PostMixCallback callback);
+
+    /**
+     * @brief 清空全局混音后回调
+     */
     void clear_postmix_callback();
 
-    // 字符串命令系统 (AUDIO_DISABLE_COMMAND 定义时编译为空)
+
+    /**
+     * @brief 命令执行结果回调类型
+     * @param error_code 错误码，0 表示执行成功
+     * @param result 命令执行文本结果
+     */
     using CommandCallback = std::function<void(int error_code, const std::string& result)>;
+
 #ifdef AUDIO_ENABLE_COMMAND
+    /**
+     * @brief 执行字符串格式音频命令
+     * @param cmd 命令字符串
+     * @param on_result 执行结果回调，可为空
+     */
     void execute_command(const std::string& cmd, CommandCallback on_result = nullptr);
 #else
+    /**
+     * 命令系统已禁用，接口空实现
+     */
     void execute_command(const std::string&, CommandCallback = nullptr) {}
 #endif
 
 private:
+    /**
+     * @brief 私有构造函数，单例模式禁止外部实例化
+     */
     AudioEngine();
+
+    /**
+     * @brief 私有析构函数，单例模式禁止外部销毁
+     */
     ~AudioEngine();
 
-    // 命令类型
-    enum class CommandType { PLAY, STOP, PAUSE, SET_VOLUME, SET_LOOP };
-    struct Command {
-        CommandType type;
-        AudioKey key;
-        int channel;
-        int loop_count;
-        float volume;
+
+    /**
+     * @brief 音频命令枚举类型
+     */
+    enum class CommandType {
+        PLAY,        // 播放指令
+        STOP,        // 停止指令
+        PAUSE,       // 暂停指令
+        SET_VOLUME,  // 设置音量指令
+        SET_LOOP     // 设置循环次数指令
     };
 
-    // 命令处理线程
+    /**
+     * @brief 音频命令结构体，存储单条指令完整参数
+     */
+    struct Command {
+        CommandType type;        // 命令类型
+        AudioKey key;            // 关联音频资源标识
+        int channel;             // 目标通道编号
+        int loop_count;          // 循环次数参数
+        float volume;            // 音量参数
+    };
+
+
+    /**
+     * @brief 命令处理线程主函数
+     * 循环监听命令队列，异步处理所有音频指令
+     */
     void command_processor();
+
+    /**
+     * @brief 解析并执行单条音频命令
+     * @param cmd 待执行命令结构体
+     */
     void process_command(const Command& cmd);
+
+    /**
+     * @brief 向命令队列提交指令，线程安全
+     * @param cmd 待入队命令结构体
+     */
     void submit_command(const Command& cmd);
 
-    // SDL 初始化
+
+    /**
+     * @brief 初始化 SDL 音频设备与预创建音频流
+     * @return 初始化成功返回 true，失败返回 false
+     */
     bool initialize_audio();
 
-    // 流绑定管理
+
+    /**
+     * @brief 更新音频流与设备的绑定状态
+     */
     void update_stream_bindings();
+
+    /**
+     * @brief 检查并启动音频设备，有活跃流时保证设备运行
+     */
     void ensure_audio_device_running();
+
+    /**
+     * @brief 无活跃流时停止音频设备，节省资源
+     */
     void stop_audio_device_if_idle();
 
-    // SDL 回调
-    static void SDLCALL stream_callback(void* userdata, SDL_AudioStream* stream,
-                                         int additional_amount, int total_amount);
-    void handle_stream_data(AudioChannel* channel, SDL_AudioStream* stream,
-                            int additional_amount);
-    static void SDLCALL postmix_callback_wrapper(void* userdata,
-                                                   const SDL_AudioSpec* spec,
-                                                   float* buffer,
-                                                   int buflen);
 
-    // 同步回调
+    /**
+     * @brief SDL 单流数据回调（静态兼容SDL接口）
+     * 负责单通道音频数据读取与预处理
+     * @param userdata 自定义用户数据(通道指针)
+     * @param stream SDL 音频流对象
+     * @param additional_amount 本次需要填充的数据量
+     * @param total_amount 流内总待处理数据量
+     */
+    static void SDLCALL stream_callback(void* userdata, SDL_AudioStream* stream,
+        int additional_amount, int total_amount);
+
+    /**
+     * @brief 单通道音频数据内部处理逻辑
+     * @param channel 所属播放通道
+     * @param stream SDL 音频流对象
+     * @param additional_amount 本次需要填充的数据字节数
+     */
+    void handle_stream_data(AudioChannel* channel, SDL_AudioStream* stream,
+        int additional_amount);
+
+    /**
+     * @brief SDL 全局混音后回调包装（静态兼容SDL接口）
+     * @param userdata 自定义用户数据
+     * @param spec 音频设备格式规格
+     * @param buffer 混音后音频缓冲区
+     * @param buflen 缓冲区字节长度
+     */
+    static void SDLCALL postmix_callback_wrapper(void* userdata,
+        const SDL_AudioSpec* spec,
+        float* buffer,
+        int buflen);
+
+
+    /**
+     * @brief 检查并触发通道内定时同步回调
+     * @param channel_id 通道编号
+     * @param current_time_ms 当前系统时间(毫秒)
+     */
     void check_sync_callbacks(int channel_id, uint64_t current_time_ms);
+
+    /**
+     * @brief 执行通道内所有待触发延迟回调
+     * @param channel_id 通道编号
+     */
     void execute_pending_callbacks(int channel_id);
 
-    // 音频数据获取
+
+    /**
+     * @brief 根据资源标识获取音频数据对象
+     * @param key 音频资源唯一标识
+     * @return 音频基类指针，未找到返回 nullptr
+     */
     AudioBase* get_audio_data(AudioKey key);
+
+    /**
+     * @brief 清理无效的音频数据缓存
+     */
     void cleanup_audio_cache();
 
+    /**
+     * @brief 查找当前空闲的播放通道
+     * @return 空闲通道编号，无空闲通道返回 -1
+     */
     int find_free_channel();
+
+    /**
+     * @brief 根据资源标识查找对应通道编号
+     * @param key 音频资源唯一标识
+     * @return 对应通道编号，未找到返回 -1
+     */
     int find_channel_by_key(AudioKey key);
 
-    // 确保缓冲区大小
+    /**
+     * @brief 扩容临时缓冲区，保证容纳指定大小数据
+     * @param size 所需最小字节数
+     */
     void ensure_temp_buffer_size(uint64_t size);
 
-    // 常量
-    static constexpr int MAX_CHANNELS = 32;
-    static constexpr size_t MAX_COMMAND_QUEUE_SIZE = 100;
-    static constexpr int CLEANUP_INTERVAL = 100;
 
-    // 通道
-    std::array<AudioChannel, MAX_CHANNELS> channels_;
+    static constexpr int MAX_CHANNELS = 32;    // 最大并发播放通道数
+    static constexpr size_t MAX_COMMAND_QUEUE_SIZE = 100;   // 命令队列最大容纳数量
+    static constexpr int CLEANUP_INTERVAL = 100;   // 缓存清理时间间隔(帧)
 
-    // SDL 音频
-    SDL_AudioDeviceID audio_device_ = 0;
-    SDL_AudioSpec device_spec_{};
-    std::array<SDL_AudioStream*, MAX_CHANNELS> streams_{};  // 预创建的 32 个流
-    std::vector<SDL_AudioStream*> active_streams_;           // 当前绑定的流列表
-    std::mutex binding_mutex_;
-    std::atomic<bool> audio_device_playing_{ false };
 
-    // 临时缓冲区 (用于格式转换)
-    std::vector<uint8_t> temp_buffer_;
+    std::array<AudioChannel, MAX_CHANNELS> channels_;          // 32路播放通道数组
 
-    // 数据管理器 (依赖注入)
-    AudioDataManager* data_manager_ = nullptr;
+    SDL_AudioDeviceID audio_device_ = 0;                       // SDL音频设备ID
+    SDL_AudioSpec device_spec_{};                              // 音频设备格式配置
+    std::array<SDL_AudioStream*, MAX_CHANNELS> streams_;       // 预创建的32路SDL音频流
+    std::vector<SDL_AudioStream*> active_streams_;             // 当前处于活跃状态的音频流列表
+    std::mutex binding_mutex_;                                 // 流绑定操作互斥锁
+    std::atomic<bool> audio_device_playing_{ false };          // 音频设备运行标记
 
-    // 音频数据缓存
-    std::unordered_map<AudioKey, AudioBase*> audio_cache_;
-    std::mutex cache_mutex_;
-    std::atomic<int> operations_count_{ 0 };
+    std::vector<uint8_t> temp_buffer_;                         // 音频格式转换临时缓冲区
 
-    // 命令队列
-    std::queue<Command> command_queue_;
-    std::mutex command_mutex_;
-    std::condition_variable command_cv_;
-    std::thread command_thread_;
-    std::atomic<bool> is_running_{ false };
+    AudioDataManager* data_manager_ = nullptr;                 // 关联音频资源管理器
 
-    // 全局效果和 PostMix 回调
-    EffectChain global_effects_;
-    PostMixCallback postmix_callback_;
-    std::mutex postmix_mutex_;
+    std::unordered_map<AudioKey, AudioBase*> audio_cache_;     // 音频数据本地缓存
+    std::mutex cache_mutex_;                                   // 缓存访问互斥锁
+    std::atomic<int> operations_count_{ 0 };                   // 操作计数，用于缓存清理判断
 
-    // 每帧时长 (毫秒)
-    double time_per_frame_ms_ = 0.0;
+    std::queue<Command> command_queue_;                         // 异步命令队列
+    std::mutex command_mutex_;                                 // 命令队列互斥锁
+    std::condition_variable command_cv_;                       // 命令队列条件变量(唤醒线程)
+    std::thread command_thread_;                                // 命令处理子线程
+    std::atomic<bool> is_running_{ false };                    // 引擎运行状态标记
 
-    static AudioEngine* instance;
+    EffectChain global_effects_;                               // 全局混音后音效链
+    PostMixCallback postmix_callback_;                         // 全局混音后回调函数
+    std::mutex postmix_mutex_;                                 // 混音回调访问互斥锁
+
+    double time_per_frame_ms_ = 0.0;                            // 单帧音频时长(毫秒)
 };
