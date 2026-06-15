@@ -1,5 +1,4 @@
 ﻿#include "audio_data_manager.h"
-#define MOE_UNPACK_IMPLEMENTATION
 #include "MoeUnpack.h"
 #include "MoeStreamReader.h"
 #include "MoeSharedStreamReader.h"
