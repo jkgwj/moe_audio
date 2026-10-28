@@ -14,7 +14,7 @@ struct App {
     SDL_Window*   window = nullptr;
     AudioEngine*  eng    = nullptr;
     int channel = 0;
-    int key     = 2;
+    std::string key = "2";   // 清单数字键 "key": 2 解析后转换为字符串 "2"
     bool done   = false;
 };
 
@@ -97,7 +97,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
         app->eng->clear_effects(app->key);
     });
 
-    // 41s: 变调     (该效果有问题)
+    // 41s: 变调     (该效果有问题,不建议使用)
    /* mgr->add_sync_callback(app->key, 41000, [app]() {
         LL_MOE_INFO("【变调效果】升高1.2个半音, 音调明显变高");
         app->eng->clear_effects(app->key);

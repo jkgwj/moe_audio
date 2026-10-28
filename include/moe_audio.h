@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "audio_api.h"
+#include "pack/pack_provider.h"
 
 // ========================================================================
 // MoeAudio — 音频模块全局入口类
@@ -14,12 +15,25 @@ class MoeAudio
 public:
     /**
      * @brief 初始化整个音频模块
-     * 执行流程：加载音频资源清单 → 创建音频引擎与数据管理器 → 组件依赖注入
+     * 执行流程：注册内置封包适配器 → 加载音频资源清单 →
+     *          创建音频引擎与数据管理器 → 组件依赖注入
      * @param data_path 音频资源清单 audio_manifest.json 绝对路径
-     * @param unpack_key 资源解包密钥，可选参数，默认为空
+     * @param unpack_key 资源解包口令，可选参数，默认为空；
+     *        语义由对应封包格式的 provider 定义
      * @return 音频引擎实例指针，供外部调用接口
      */
     static AudioEngine* Init(std::string data_path, std::string unpack_key = "");
+
+    /**
+     * @brief 注册封包格式提供者（接入自定义封包/加密格式的入口）
+     *
+     * 应在 Init 之前调用；也可在运行期注册——晚注册的格式对其后
+     * 首次播放的懒加载资源生效，但无法补救 init 阶段已失败的常驻资源。
+     * format_id 与已注册格式冲突时拒绝注册。
+     * @param provider 封包格式提供者独占指针（所有权移交）
+     * @return 注册成功返回 true
+     */
+    static bool RegisterPackProvider(std::unique_ptr<IPackProvider> provider);
 
     /**
      * @brief 获取音频模块全局计时器
@@ -42,7 +56,11 @@ public:
 
     /**
      * @brief 释放音频模块全部资源
-     * 依次销毁引擎、管理器、计时器等组件，退出前统一调用
+     *
+     * 固定清理顺序：引擎 → 数据管理器 → 封包注册表。
+     * Free 后仅允许调用 Init / Free / RegisterPackProvider，
+     * 其余接口调用为未定义行为。再次 Init 时内置封包适配器自动重注册，
+     * 第三方 provider 需重新注册。
      */
     static void Free();
 

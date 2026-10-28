@@ -20,8 +20,8 @@ enum class MOE_AudioType {
     PCM,                  // 内存驻留PCM音频，对应 PCMAudioData
     Generated,            // 程序化生成音频，对应 GeneratedAudio
     FileStream,           // 普通未加密文件流式音频，对应 FileStreamAudio
-    MoeAudioStream,       // 加密文件流式音频，对应 MoeStreamAudioData
-    MoeAudioStreamShare,  // 共享密钥加密流音频，跨文件复用密钥，对应 MoeShareStreamAudioData
+    PackagedStream,       // 封包流式音频（加密/打包容器），对应 PackagedStreamAudioData；
+                          // 实际封包格式由 AudioResourceEntry::pack_format 指定
     NetworkStream         // 网络流式音频，对应 NetworkStreamAudio
 };
 
@@ -29,13 +29,15 @@ enum class MOE_AudioType {
 // AudioResourceEntry — 单条音频资源注册信息
 //
 // 资源注册时填充该结构体数据，音频管理器依靠此信息实现懒加载逻辑。
-// 记录资源唯一标识、文件路径、资源类型、是否为非打包文件等核心信息。
+// 记录资源唯一标识、文件路径、资源类型、封包格式标识等核心信息。
+// pack_format 为空表示原始音频文件；非空时必须已在 PackRegistry 注册
+// 对应的封包格式（如 "moe"），否则该资源加载失败并报错。
 // ========================================================================
 struct AudioResourceEntry {
     AudioKey key;               // 音频资源唯一标识
     std::string file_path;      // 音频文件路径
     MOE_AudioType type = MOE_AudioType::PCM;  // 音频资源类型，默认PCM类型
-    bool no_pack = false;       // 标记是否为非打包原始文件
+    std::string pack_format;    // 封包格式标识（PackRegistry 的 format_id），空=原始文件
 };
 
 /**

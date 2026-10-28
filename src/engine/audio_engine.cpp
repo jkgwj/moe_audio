@@ -378,6 +378,9 @@ void AudioEngine::Free() {
     temp_buffer_.clear();
     temp_buffer_.shrink_to_fit();
 
+    // 管理器指针已随模块释放流程失效，置空防止 Free 后误用
+    data_manager_ = nullptr;
+
     LL_MOE_CORE_INFO("AudioEngine::Free: 资源释放完成");
 }
 

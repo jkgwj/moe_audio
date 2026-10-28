@@ -58,22 +58,22 @@ public:
      * @param key 音频资源唯一标识
      * @param file_path 音频文件路径
      * @param type 音频资源类型
-     * @param no_pack 是否为非打包原始文件
+     * @param pack_format 封包格式标识（PackRegistry 的 format_id），空=原始文件
      * @return 注册成功返回 true，失败返回 false
      */
     bool register_audio(AudioKey key, const std::string& file_path,
-        MOE_AudioType type, bool no_pack = false);
+        MOE_AudioType type, const std::string& pack_format = "");
 
     /**
      * @brief 注册常驻音频资源，仅记录元数据，调用 init() 时统一加载至内存
      * @param key 音频资源唯一标识
      * @param file_path 音频文件路径
      * @param type 音频资源类型
-     * @param no_pack 是否为非打包原始文件
+     * @param pack_format 封包格式标识（PackRegistry 的 format_id），空=原始文件
      * @return 注册成功返回 true，失败返回 false
      */
     bool register_pinned_audio(AudioKey key, const std::string& file_path,
-        MOE_AudioType type, bool no_pack = false);
+        MOE_AudioType type, const std::string& pack_format = "");
 
     /**
      * @brief 管理器初始化，批量加载所有已注册的常驻音频资源
@@ -165,40 +165,22 @@ private:
      * @brief 加载音频资源，执行解包、解码并放入缓存
      * @param key 音频资源唯一标识
      * @param file_path 音频文件路径
-     * @param unpack_key 资源解包密钥
+     * @param pack_format 封包格式标识，空=按原始文件解码
      * @return 加载成功返回 true，失败返回 false
      */
     bool load_audio(AudioKey key, const std::string& file_path,
-        const std::string& unpack_key);
-
-    /**
-     * @brief 加载音频资源（使用全局默认解包密钥）
-     * @param key 音频资源唯一标识
-     * @param file_path 音频文件路径
-     * @return 加载成功返回 true，失败返回 false
-     */
-    bool load_audio(AudioKey key, const std::string& file_path);
+        const std::string& pack_format = "");
 
     /**
      * @brief 加载音频资源并指定目标输出格式（扩展接口）
      * @param key 音频资源唯一标识
      * @param file_path 音频文件路径
-     * @param unpack_key 资源解包密钥
+     * @param pack_format 封包格式标识，空=按原始文件解码
      * @param target_format 目标音频输出格式
      * @return 加载成功返回 true，失败返回 false
      */
     bool load_audio_ex(AudioKey key, const std::string& file_path,
-        const std::string& unpack_key,
-        MOE_AudioFormat target_format);
-
-    /**
-     * @brief 加载音频资源并指定目标输出格式（使用全局默认解包密钥）
-     * @param key 音频资源唯一标识
-     * @param file_path 音频文件路径
-     * @param target_format 目标音频输出格式
-     * @return 加载成功返回 true，失败返回 false
-     */
-    bool load_audio_ex(AudioKey key, const std::string& file_path,
+        const std::string& pack_format,
         MOE_AudioFormat target_format);
 
     /**
@@ -213,15 +195,26 @@ private:
         int size, const SDL_AudioSpec& spec);
 
     /**
-     * @brief 音频加载核心流程：解包 + 解码
+     * @brief 音频加载核心流程：按封包格式解包 + 解码
      * @param file_path 音频文件路径
-     * @param unpack_key 解包密钥
+     * @param pack_format 封包格式标识，空=按原始文件解码
+     * @param credential 封包口令（pack_format 为空时忽略）
      * @param target_format 目标音频输出格式
      * @return 音频数据基类指针，加载失败返回 nullptr
      */
     AudioBase* load_audio_impl(const std::string& file_path,
-        const std::string& unpack_key,
+        const std::string& pack_format,
+        const std::string& credential,
         MOE_AudioFormat target_format);
+
+    /**
+     * @brief 按注册条目创建对应的音频数据源对象
+     * FileStream → FileStreamAudio；PackagedStream → PackRegistry 查找
+     * provider 后构造 PackagedStreamAudioData；其余类型走 load_audio_impl
+     * @param entry 资源注册条目
+     * @return 音频数据基类指针，格式未注册/加载失败返回 nullptr
+     */
+    AudioBase* create_audio_source(const AudioResourceEntry& entry);
 
     /**
      * @brief 将指定资源标记为常驻资源
@@ -261,10 +254,7 @@ private:
     std::mutex map_mutex_;                                         // 资源表访问互斥锁
 
     AudioEngine* engine_ = nullptr;                                // 关联的音频引擎实例
-    std::string unpack_key_;                                       // 全局默认解包密钥
-
-    unsigned char shared_derived_key_[32];                          // 跨文件共享派生密钥（XChaCha20-Poly1305，固定32字节）
-    bool shared_key_ready_ = false;                                // 共享密钥是否已完成派生
+    std::string unpack_key_;                                       // 全局默认解包口令（传给 provider）
 
     std::queue<std::pair<AudioKey, _AudioSyncfunc>> pending_sync_callbacks_; // 待消费同步回调队列
     std::mutex pending_sync_mutex_;                                // 回调队列访问互斥锁

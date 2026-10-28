@@ -1,11 +1,8 @@
-﻿#include "audio_data_manager.h"
-#include "MoeUnpack.h"
-#include "MoeStreamReader.h"
-#include "MoeSharedStreamReader.h"
+#include "audio_data_manager.h"
+#include "pack/pack_registry.h"
 #include "LL_MOE_LOG.h"
 #include "audio_engine.h"
-#include "audio_data/moe_stream_audio.h"
-#include "audio_data/moe_share_stream_audio.h"
+#include "audio_data/packaged_stream_audio.h"
 #include "audio_data/file_stream_audio.h"
 #include "serialization/audio_resource_manifest.h"
 #include <SDL3/SDL_audio.h>
@@ -65,11 +62,6 @@ void AudioDataManager::Free() {
     eviction_timer_.Free();
     engine_ = nullptr;
 
-    if (shared_key_ready_) {
-        sodium_memzero(shared_derived_key_, sizeof(shared_derived_key_));
-        shared_key_ready_ = false;
-    }
-
     LL_MOE_INFO("AudioDataManager: 已释放全部资源");
 }
 
@@ -80,22 +72,18 @@ void AudioDataManager::set_engine(AudioEngine* engine) {
 
 void AudioDataManager::set_unpack_key(const std::string& key) {
     unpack_key_ = key;
-    LL_MOE_INFO("AudioDataManager: 全局解包密钥已设置");
+    LL_MOE_INFO("AudioDataManager: 全局解包口令已设置");
 }
 
 // 加载资源（立即执行）
 
 bool AudioDataManager::load_audio(AudioKey key, const std::string& file_path,
-                                  const std::string& unpack_key) {
-    return load_audio_ex(key, file_path, unpack_key, MOE_AudioFormat::F32);
-}
-
-bool AudioDataManager::load_audio(AudioKey key, const std::string& file_path) {
-    return load_audio_ex(key, file_path, MOE_AudioFormat::F32);
+                                  const std::string& pack_format) {
+    return load_audio_ex(key, file_path, pack_format, MOE_AudioFormat::F32);
 }
 
 bool AudioDataManager::load_audio_ex(AudioKey key, const std::string& file_path,
-                                     const std::string& unpack_key,
+                                     const std::string& pack_format,
                                      MOE_AudioFormat target_format) {
     std::lock_guard<std::mutex> lock(map_mutex_);
 
@@ -106,7 +94,10 @@ bool AudioDataManager::load_audio_ex(AudioKey key, const std::string& file_path,
         return false;
     }
 
-    AudioBase* audio = load_audio_impl(file_path, unpack_key, target_format);
+    const std::string credential =
+        pack_format.empty() ? std::string() : unpack_key_;
+
+    AudioBase* audio = load_audio_impl(file_path, pack_format, credential, target_format);
     if (!audio) {
         return false;
     }
@@ -123,43 +114,17 @@ bool AudioDataManager::load_audio_ex(AudioKey key, const std::string& file_path,
     return true;
 }
 
-bool AudioDataManager::load_audio_ex(AudioKey key, const std::string& file_path,
-                                     MOE_AudioFormat target_format) {
-    std::lock_guard<std::mutex> lock(map_mutex_);
-
-    if (pinned_audio_map_.find(key) != pinned_audio_map_.end() ||
-        audio_map_.find(key) != audio_map_.end()) {
-        LL_MOE_WARN("AudioDataManager::load_audio_ex: key已存在，跳过重复加载");
-        return false;
-    }
-
-    AudioBase* audio = load_audio_impl(file_path, "", target_format);
-    if (!audio) {
-        return false;
-    }
-
-    audio_map_[key] = audio;
-
-    if (count_active_resources() > 13) {
-        LL_MOE_WARN("AudioDataManager::load_audio_ex: 活跃资源超过13，触发清理");
-        evict_inactive_resources();
-        eviction_timer_.restrat();
-    }
-
-    return true;
-}
-
 // 注册资源：只记录元数据不加载，首次播放时懒加载
 
 bool AudioDataManager::register_audio(AudioKey key, const std::string& file_path,
-                                      MOE_AudioType type, bool no_pack) {
+                                      MOE_AudioType type, const std::string& pack_format) {
     std::lock_guard<std::mutex> lock(map_mutex_);
 
     AudioResourceEntry entry;
     entry.key = key;
     entry.file_path = file_path;
     entry.type = type;
-    entry.no_pack = no_pack;
+    entry.pack_format = pack_format;
 
     registry_[key] = entry;
     LL_MOE_INFO("AudioDataManager::register_audio: 已注册资源元数据");
@@ -169,14 +134,14 @@ bool AudioDataManager::register_audio(AudioKey key, const std::string& file_path
 // 注册常驻资源（只记录元数据，init() 时统一加载）
 
 bool AudioDataManager::register_pinned_audio(AudioKey key, const std::string& file_path,
-                                             MOE_AudioType type, bool no_pack) {
+                                             MOE_AudioType type, const std::string& pack_format) {
     std::lock_guard<std::mutex> lock(map_mutex_);
 
     AudioResourceEntry entry;
     entry.key = key;
     entry.file_path = file_path;
     entry.type = type;
-    entry.no_pack = no_pack;
+    entry.pack_format = pack_format;
 
     pinned_registry_[key] = entry;
     LL_MOE_INFO("AudioDataManager::register_pinned_audio: 已注册常驻资源元数据");
@@ -190,41 +155,8 @@ void AudioDataManager::init() {
 
     for (const auto& pair : pinned_registry_) {
         const auto& entry = pair.second;
-        std::string key_to_use = entry.no_pack ? "" : unpack_key_;
 
-        AudioBase* audio = nullptr;
-        switch (entry.type) {
-        case MOE_AudioType::MoeAudioStream: {
-            auto* moe = new MoeStreamAudioData(entry.file_path, key_to_use);
-            moe->prepare_key();
-            audio = moe;
-            break;
-        }
-        case MOE_AudioType::MoeAudioStreamShare: {
-            if (!shared_key_ready_) {
-                if (MoeSharedStreamReader::derive_key(
-                        entry.file_path.c_str(), key_to_use.c_str(),
-                        shared_derived_key_)) {
-                    shared_key_ready_ = true;
-                    LL_MOE_INFO("AudioDataManager::init: 共享密钥已派生");
-                } else {
-                    LL_MOE_ERROR("AudioDataManager::init: 共享密钥派生失败 {}",
-                                entry.file_path);
-                    break;
-                }
-            }
-            auto* moe = new MoeShareStreamAudioData(entry.file_path);
-            moe->set_derived_key(shared_derived_key_);
-            audio = moe;
-            break;
-        }
-        case MOE_AudioType::FileStream:
-            audio = new FileStreamAudio(entry.file_path);
-            break;
-        default:
-            audio = load_audio_impl(entry.file_path, key_to_use, MOE_AudioFormat::F32);
-            break;
-        }
+        AudioBase* audio = create_audio_source(entry);
 
         if (audio && audio->is_valid()) {
             pinned_audio_map_[pair.first] = audio;
@@ -252,11 +184,11 @@ bool AudioDataManager::load_audio_manifest(const std::string& json_path) {
 
             switch (mod) {
             case _AudioMgrMod::Pinned:
-                register_pinned_audio(entry.key, full_path, entry.type, entry.no_pack);
+                register_pinned_audio(entry.key, full_path, entry.type, entry.pack_format);
                 break;
             case _AudioMgrMod::Lazy:
             case _AudioMgrMod::Manual:
-                register_audio(entry.key, full_path, entry.type, entry.no_pack);
+                register_audio(entry.key, full_path, entry.type, entry.pack_format);
                 break;
             }
         }
@@ -291,42 +223,7 @@ AudioBase* AudioDataManager::get_audio_data(AudioKey key) {
     if (!result) {
         auto reg_it = registry_.find(key);
         if (reg_it != registry_.end()) {
-            const auto& entry = reg_it->second;
-            std::string key_to_use = entry.no_pack ? "" : unpack_key_;
-
-            AudioBase* audio = nullptr;
-            switch (entry.type) {
-            case MOE_AudioType::MoeAudioStream: {
-                auto* moe = new MoeStreamAudioData(entry.file_path, key_to_use);
-                moe->prepare_key();
-                audio = moe;
-                break;
-            }
-            case MOE_AudioType::MoeAudioStreamShare: {
-                if (!shared_key_ready_) {
-                    if (MoeSharedStreamReader::derive_key(
-                            entry.file_path.c_str(), key_to_use.c_str(),
-                            shared_derived_key_)) {
-                        shared_key_ready_ = true;
-                        LL_MOE_INFO("AudioDataManager::get_audio_data: 共享密钥已派生");
-                    } else {
-                        LL_MOE_ERROR("AudioDataManager::get_audio_data: 共享密钥派生失败 {}",
-                                    entry.file_path);
-                        break;
-                    }
-                }
-                auto* moe = new MoeShareStreamAudioData(entry.file_path);
-                moe->set_derived_key(shared_derived_key_);
-                audio = moe;
-                break;
-            }
-            case MOE_AudioType::FileStream:
-                audio = new FileStreamAudio(entry.file_path);
-                break;
-            default:
-                audio = load_audio_impl(entry.file_path, key_to_use, MOE_AudioFormat::F32);
-                break;
-            }
+            AudioBase* audio = create_audio_source(reg_it->second);
 
             if (audio && audio->is_valid()) {
                 audio_map_[key] = audio;
@@ -416,29 +313,69 @@ Timer* AudioDataManager::get_timer() {
     return &eviction_timer_;
 }
 
+// 内部：按注册条目创建音频数据源
+
+AudioBase* AudioDataManager::create_audio_source(const AudioResourceEntry& entry) {
+    switch (entry.type) {
+    case MOE_AudioType::FileStream:
+        return new FileStreamAudio(entry.file_path);
+
+    case MOE_AudioType::PackagedStream: {
+        auto provider = PackRegistry::Instance().find(entry.pack_format);
+        if (!provider) {
+            LL_MOE_ERROR("AudioDataManager::create_audio_source: 封包格式 '{}' 未注册，无法加载 {}",
+                         entry.pack_format, entry.file_path);
+            return nullptr;
+        }
+        return new PackagedStreamAudioData(entry.file_path, unpack_key_,
+                                           std::move(provider));
+    }
+
+    default: {
+        const std::string credential =
+            entry.pack_format.empty() ? std::string() : unpack_key_;
+        return load_audio_impl(entry.file_path, entry.pack_format, credential,
+                               MOE_AudioFormat::F32);
+    }
+    }
+}
+
 // 内部：unpack + decode 核心流程
 
 AudioBase* AudioDataManager::load_audio_impl(const std::string& file_path,
-                                             const std::string& unpack_key,
+                                             const std::string& pack_format,
+                                             const std::string& credential,
                                              MOE_AudioFormat target_format) {
-    unsigned char* encoded_data = nullptr;
     unsigned char* pcm_data = nullptr;
-    int encoded_size = 0;
     int pcm_size = 0;
     AudioDecodeInfo info;
     SDL_AudioSpec spec;
 
-    if (!unpack_key.empty()) {
-        // 有密钥：先解包再解码
-        encoded_data = MoeUnpack::unpack(file_path, encoded_size, unpack_key);
-        if (!encoded_data) {
-            LL_MOE_ERROR("AudioDataManager::load_audio_impl: 解包失败 {}", file_path);
+    if (!pack_format.empty()) {
+        // 封包资源：provider 全量解包到内存，再解码
+        auto provider = PackRegistry::Instance().find(pack_format);
+        if (!provider) {
+            LL_MOE_ERROR("AudioDataManager::load_audio_impl: 封包格式 '{}' 未注册，无法加载 {}",
+                         pack_format, file_path);
             return nullptr;
         }
 
-        pcm_data = MOE_Decoder::decode_ex(encoded_data, encoded_size,
-                                           pcm_size, info, target_format);
-        free(encoded_data);
+        void* encoded_data = nullptr;
+        size_t encoded_size = 0;
+        MOE_PackResult result = provider->unpack_to_memory(
+            file_path.c_str(), credential.c_str(), &encoded_data, &encoded_size);
+        if (result != MOE_PackResult::Ok || !encoded_data || encoded_size == 0) {
+            LL_MOE_ERROR("AudioDataManager::load_audio_impl: 解包失败 {} (错误码 {})",
+                         file_path, static_cast<int>(result));
+            if (encoded_data) provider->free_buffer(encoded_data);
+            return nullptr;
+        }
+
+        pcm_data = MOE_Decoder::decode_ex(
+            static_cast<const unsigned char*>(encoded_data),
+            static_cast<int>(encoded_size),
+            pcm_size, info, target_format);
+        provider->free_buffer(encoded_data);
         encoded_data = nullptr;
 
         if (!pcm_data) {
@@ -446,7 +383,7 @@ AudioBase* AudioDataManager::load_audio_impl(const std::string& file_path,
             return nullptr;
         }
     } else {
-        // 无密钥：直接从文件解码
+        // 原始文件：直接解码
         pcm_data = MOE_Decoder::decode_from_file_ex(file_path, pcm_size, info, target_format);
         if (!pcm_data) {
             LL_MOE_ERROR("AudioDataManager::load_audio_impl: 文件解码失败 {}", file_path);

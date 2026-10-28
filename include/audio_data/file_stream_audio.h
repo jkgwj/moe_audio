@@ -8,7 +8,8 @@
 // FileStreamAudio — 磁盘文件流式音频解码器
 //
 // 基于 miniaudio 实现文件流式解码与播放，原生支持 WAV/FLAC/MP3/Vorbis
-// 等主流音频格式。无加密处理、不依赖资源打包模块 MoePack。
+// 等主流音频格式。无加密处理，直接读取原始音频文件（封包资源请使用
+// PackagedStreamAudioData）。
 // 每次调用 Play 会通过 clone() 生成独立解码实例，互不干扰。
 // ========================================================================
 class FileStreamAudio : public StreamAudioData {

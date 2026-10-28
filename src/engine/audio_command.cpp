@@ -43,7 +43,12 @@ static bool is_float(const std::string& s, float& out) {
 bool AudioCommand::parse_key(const std::string& token, AudioKey& key) {
     int int_val;
     if (is_integer(token, int_val)) {
+#if USE_STRING_AUDIO_KEY
+        // 数字 token 转字符串，与清单数字键的转换规则一致（"key": 2 → "2"）
+        key = std::to_string(int_val);
+#else
         key = int_val;
+#endif
         return true;
     }
 #if USE_STRING_AUDIO_KEY

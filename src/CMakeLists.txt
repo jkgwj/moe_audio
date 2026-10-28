@@ -1,4 +1,4 @@
-﻿
+
 #--- 子模块 (条件化: 上层已有则跳过编译) ---
 if(MOE_AUDIO_BUNDLED_LL_MOE_LOG)
     add_subdirectory(ll_moe_log)
@@ -19,8 +19,7 @@ set(MOE_AUDIO_SOURCES
     engine/audio_data/file_stream_audio.cpp
     engine/audio_data/generated_audio.cpp
     engine/audio_data/network_stream_audio.cpp
-    engine/audio_data/moe_stream_audio.cpp
-    engine/audio_data/moe_share_stream_audio.cpp
+    engine/audio_data/packaged_stream_audio.cpp
 
     # audio 音效
     engine/effects/echo_effect.cpp
@@ -37,7 +36,17 @@ set(MOE_AUDIO_SOURCES
     audio_data_manager/moe_decoder.cpp
     audio_data_manager/libs_impl/miniaudio_impl.c
     audio_data_manager/libs_impl/stb_vorbis_impl.c
+
+    # 封包抽象层
+    pack/pack_registry.cpp
 )
+
+# moe-pack 适配器（条件化：关闭后引擎不含任何 moe-pack/libsodium 依赖）
+if(MOE_AUDIO_ENABLE_MOEPACK)
+    list(APPEND MOE_AUDIO_SOURCES
+        pack_adapters/moepack/moe_pack_provider.cpp
+    )
+endif()
 
 if(MOE_BUILD_STATIC)
     add_library(${CMAKE_PROJECT_NAME} STATIC ${MOE_AUDIO_SOURCES})
@@ -53,8 +62,17 @@ target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE
     timer
     ll_moe_log
     SDL3::SDL3
-    MoeUnpack
 )
+
+# moe-pack 适配器需要链接 MoeUnpack
+if(MOE_AUDIO_ENABLE_MOEPACK)
+    target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE
+        MoeUnpack
+    )
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
+        MOE_AUDIO_ENABLE_MOEPACK
+    )
+endif()
 
 # --- 编译定义 ---
 target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE

@@ -31,6 +31,10 @@ option(MOE_AUDIO_BUNDLED_LL_MOE_LOG "Use bundled ll_moe_log" ON)
 option(MOE_AUDIO_BUNDLED_TIMER      "Use bundled timer"      ON)
 option(MOE_AUDIO_BUILD_TESTS        "Build test executables" ON)
 
+# moe-pack 封包适配器开关：关闭后引擎核心不含任何 moe-pack / libsodium 依赖，
+# 清单中对应格式的资源在加载时报"格式未注册"错误（不参与编译，Android 移植用）
+option(MOE_AUDIO_ENABLE_MOEPACK     "Enable bundled moe-pack adapter" ON)
+
 
 add_library(moe_audio_includes INTERFACE)
 target_include_directories(moe_audio_includes INTERFACE

@@ -1,4 +1,9 @@
 #include "moe_audio.h"
+#include "pack/pack_registry.h"
+
+#ifdef MOE_AUDIO_ENABLE_MOEPACK
+#include "pack/moe_pack_factory.h"
+#endif
 
 // ═══════════════════════════════════════════════
 // 静态成员定义
@@ -11,9 +16,21 @@ Timer*             MoeAudio::timer = nullptr;
 // 公开接口实现
 // ═══════════════════════════════════════════════
 
+bool MoeAudio::RegisterPackProvider(std::unique_ptr<IPackProvider> provider) {
+    return PackRegistry::Instance().register_provider(std::move(provider));
+}
+
 AudioEngine* MoeAudio::Init(std::string data_path, std::string unpack_key) {
     mgr = AudioDataManager::Instance();
     mgr->set_unpack_key(unpack_key);
+
+#ifdef MOE_AUDIO_ENABLE_MOEPACK
+    // 注册内置 moe 适配器；"moe" 已被第三方注册时跳过（第三方优先）
+    if (!PackRegistry::Instance().has_format("moe")) {
+        PackRegistry::Instance().register_provider(create_moe_pack_provider());
+    }
+#endif
+
     mgr->load_audio_manifest(data_path);
     timer = mgr->get_timer();
 
@@ -36,10 +53,14 @@ AudioDataManager* MoeAudio::GetManager() {
 }
 
 void MoeAudio::Free() {
+    // 固定清理顺序：引擎 → 数据管理器 → 封包注册表。
+    // 音频数据对象持有 provider 的 shared_ptr 所有权，
+    // registry.clear() 不会使任何存活的音频对象悬空。
     if (eng) {
         eng->Free();
     }
     if (mgr) {
         mgr->Free();
     }
+    PackRegistry::Instance().clear();
 }
