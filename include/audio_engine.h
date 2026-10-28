@@ -114,6 +114,23 @@ public:
     void clear_channel(int id);
 
     /**
+     * @brief 设置指定音频资源的暂停状态（幂等，异步命令）
+     *
+     * 执行时通道已处于目标状态则不动作——连续快速提交两条相同命令
+     * 不会产生状态反转（区别于 Paused() 的 toggle 语义）。
+     * @param key 音频资源唯一标识
+     * @param paused true 暂停，false 恢复播放
+     */
+    void SetPaused(AudioKey key, bool paused);
+
+    /**
+     * @brief 设置指定通道的暂停状态（幂等，同步执行）
+     * @param channel 目标通道编号
+     * @param paused true 暂停，false 恢复播放
+     */
+    void SetChannelPaused(int channel, bool paused);
+
+    /**
      * @brief 查询指定音频资源的当前播放状态
      * @param key 音频资源唯一标识
      * @return 音频状态枚举(播放/暂停/停止等)
@@ -260,6 +277,34 @@ public:
      */
     void Free();
 
+    /**
+     * @brief 挂起整个引擎的音频输出（系统级，幂等）
+     *
+     * 暂停音频设备：所有通道状态原样保留、时间冻结，恢复后从冻结点
+     * 无缝继续。挂起期间新的播放命令照常入队执行（静默），恢复后出声。
+     * 用于操作系统生命周期（Android onPause / 音频焦点丢失）。
+     * 可从任意线程调用，禁止在同步回调/postmix（音频线程）内调用。
+     */
+    void Suspend();
+
+    /**
+     * @brief 恢复引擎音频输出（幂等）：有通道在播才唤醒设备
+     */
+    void Resume();
+
+    /**
+     * @brief 查询引擎是否处于挂起状态
+     */
+    bool IsSuspended() const { return device_suspended_.load(); }
+
+    /**
+     * @brief 查询当前线程是否为 SDL 音频回调线程
+     * @return 是音频线程返回 true（音频线程未启动时恒 false）
+     * @note 供 C API 门禁使用：设备级/生命周期操作在音频线程内调用
+     *       属实时性违规（SDL 设备函数内部取设备锁，构成优先级反转入口）
+     */
+    bool IsAudioThread() const;
+
 
     /**
      * @brief 为指定音频资源所在通道添加音效
@@ -391,6 +436,7 @@ private:
         int channel;             // 目标通道编号
         int loop_count;          // 循环次数参数
         float volume;            // 音量参数
+        int pause_action;        // PAUSE 命令的期望动作：-1=toggle(旧语义) 0=恢复 1=暂停
     };
 
 
@@ -426,14 +472,34 @@ private:
     void update_stream_bindings();
 
     /**
-     * @brief 检查并启动音频设备，有活跃流时保证设备运行
+     * @brief 设备状态唯一决策点（refresh 薄包装）
+     * 有活跃通道时保证设备运行
      */
     void ensure_audio_device_running();
 
     /**
-     * @brief 无活跃流时停止音频设备，节省资源
+     * @brief 设备状态唯一决策点（refresh 薄包装）
+     * 无活跃通道时暂停设备节省资源
      */
     void stop_audio_device_if_idle();
+
+    /**
+     * @brief 设备状态唯一决策点
+     *
+     * 每次在 device_mutex_ 内从原子量现算：
+     *   should_run = !挂起 && 任一通道 Playing
+     * 与 audio_device_playing_ 对齐——本函数是 audio_device_playing_ 的
+     * 唯一写点，也是全引擎唯一允许调用 SDL_Resume/PauseAudioDevice 的
+     * 位置（initialize_audio/Free 的设备开关节点除外）。
+     * 音频回调线程禁止调用本函数（device_mutex_ 构成优先级反转入口，
+     * 且 SDL 设备函数内部取设备锁）。
+     */
+    void refresh_device_state();
+
+    /**
+     * @brief 查询是否存在处于播放状态的通道
+     */
+    bool any_channel_playing() const;
 
 
     /**
@@ -527,7 +593,11 @@ private:
     std::array<SDL_AudioStream*, MAX_CHANNELS> streams_;       // 预创建的32路SDL音频流
     std::vector<SDL_AudioStream*> active_streams_;             // 当前处于活跃状态的音频流列表
     std::mutex binding_mutex_;                                 // 流绑定操作互斥锁
-    std::atomic<bool> audio_device_playing_{ false };          // 音频设备运行标记
+    std::atomic<bool> audio_device_playing_{ false };          // 音频设备运行标记（唯一写点: refresh_device_state）
+
+    std::atomic<bool> device_suspended_{ false };              // 系统级挂起标志（Suspend/Resume）
+    std::atomic<SDL_ThreadID> audio_thread_id_{ 0 };           // SDL 音频回调线程 ID（门禁用）
+    std::mutex device_mutex_;                                  // 设备状态转换互斥锁（音频线程禁止获取）
 
     std::vector<uint8_t> temp_buffer_;                         // 音频格式转换临时缓冲区
 

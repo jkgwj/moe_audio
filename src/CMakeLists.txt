@@ -10,6 +10,7 @@ endif()
 set(MOE_AUDIO_SOURCES
     # audio 模块核心
     moe_audio.cpp
+    moe_audio_c.cpp
     engine/audio_engine.cpp
     engine/audio_command.cpp
     engine/effect_chain.cpp
@@ -52,6 +53,17 @@ if(MOE_BUILD_STATIC)
     add_library(${CMAKE_PROJECT_NAME} STATIC ${MOE_AUDIO_SOURCES})
 else()
     add_library(${CMAKE_PROJECT_NAME} SHARED ${MOE_AUDIO_SOURCES})
+endif()
+
+# --- C API 导出宏（moe_audio_c.h 的 MOE_AUDIO_API 三态）---
+# 静态库：库与消费方都不做符号修饰（PUBLIC 传播给消费方）
+# 共享库：仅构建侧 dllexport（PRIVATE，勿 PUBLIC——消费方会被错误地
+#         声明 dllexport 而非 dllimport）；消费方不定义任何宏，
+#         Windows 下头文件自动走 dllimport 分支
+if(MOE_BUILD_STATIC)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PUBLIC MOE_AUDIO_STATIC)
+else()
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE MOE_AUDIO_EXPORTS)
 endif()
 
 

@@ -63,4 +63,10 @@ void MoeAudio::Free() {
         mgr->Free();
     }
     PackRegistry::Instance().clear();
+
+    // 置空全局指针：单例对象内存常驻，但指针残留非空会误导
+    // Free 后的初始化判断（见 moe_audio_c 的 g_initialized 守卫）
+    eng = nullptr;
+    mgr = nullptr;
+    timer = nullptr;
 }

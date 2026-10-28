@@ -59,7 +59,7 @@ void AudioEngine::Play_ex(AudioKey key, int loop_count) {
         operations_count_.store(0);
         cleanup_audio_cache();
     }
-    Command cmd{ CommandType::PLAY, key, -1, loop_count, 0.0f };
+    Command cmd{ CommandType::PLAY, key, -1, loop_count, 0.0f, 0 };
     submit_command(cmd);
 }
 
@@ -134,13 +134,11 @@ void AudioEngine::Play_ex(AudioKey key, int channel, int loop_count) {
 
     ch.state.store(MOE_AudioState::Playing);
     ch.is_active.store(true);
-    ch.volume.store(1.0f);
+    // 轨道音量语义：Play 不重置音量，保持 set 后的值（默认 AUDIO_DEFAULT_VOLUME）
     ch.read_position.store(0);
     ch.samples_played.store(0);
     ch.loop_count.store(loop_count);
     ch.current_loop.store(0);
-
-    SDL_SetAudioStreamGain(ch.stream, 1.0f);
 
     update_stream_bindings();
     ensure_audio_device_running();
@@ -150,7 +148,7 @@ void AudioEngine::Play_ex(AudioKey key, int channel, int loop_count) {
 }
 
 void AudioEngine::Stop(AudioKey key) {
-    Command cmd{ CommandType::STOP, key, -1, 0, 0.0f };
+    Command cmd{ CommandType::STOP, key, -1, 0, 0.0f, 0 };
     submit_command(cmd);
 }
 
@@ -174,7 +172,14 @@ void AudioEngine::StopChannel(int channel) {
 }
 
 void AudioEngine::Paused(AudioKey key) {
-    Command cmd{ CommandType::PAUSE, key, -1, 0, 0.0f };
+    // 旧 toggle 语义：执行时按通道当前状态翻转
+    Command cmd{ CommandType::PAUSE, key, -1, 0, 0.0f, -1 };
+    submit_command(cmd);
+}
+
+void AudioEngine::SetPaused(AudioKey key, bool paused) {
+    // 幂等语义：执行时已处于目标状态则不动作，连续提交不会状态反转
+    Command cmd{ CommandType::PAUSE, key, -1, 0, 0.0f, paused ? 1 : 0 };
     submit_command(cmd);
 }
 
@@ -189,6 +194,24 @@ void AudioEngine::PauseChannel(int channel) {
         stop_audio_device_if_idle();
     }
     else if (s == MOE_AudioState::Paused) {
+        ch.state.store(MOE_AudioState::Playing);
+        update_stream_bindings();
+        ensure_audio_device_running();
+    }
+}
+
+void AudioEngine::SetChannelPaused(int channel, bool paused) {
+    if (channel < 0 || channel >= MAX_CHANNELS) return;
+    AudioChannel& ch = channels_[channel];
+    MOE_AudioState s = ch.state.load();
+
+    // 幂等：仅在当前状态与目标不一致时动作
+    if (paused && s == MOE_AudioState::Playing) {
+        ch.state.store(MOE_AudioState::Paused);
+        update_stream_bindings();
+        stop_audio_device_if_idle();
+    }
+    else if (!paused && s == MOE_AudioState::Paused) {
         ch.state.store(MOE_AudioState::Playing);
         update_stream_bindings();
         ensure_audio_device_running();
@@ -241,7 +264,7 @@ MOE_AudioState AudioEngine::get_channel_state(int channel) {
 }
 
 void AudioEngine::set_volume(AudioKey key, float dst) {
-    Command cmd{ CommandType::SET_VOLUME, key, -1, 0, dst };
+    Command cmd{ CommandType::SET_VOLUME, key, -1, 0, dst, 0 };
     submit_command(cmd);
 }
 
@@ -264,7 +287,7 @@ float AudioEngine::get_channel_volume(int channel) {
 }
 
 void AudioEngine::set_loop_count(AudioKey key, int loop_count) {
-    Command cmd{ CommandType::SET_LOOP, key, -1, loop_count, 0.0f };
+    Command cmd{ CommandType::SET_LOOP, key, -1, loop_count, 0.0f, 0 };
     submit_command(cmd);
 }
 
@@ -365,6 +388,8 @@ void AudioEngine::Free() {
     }
 
     if (audio_device_ != 0) {
+        // 生命周期节点：设备关闭前的最后一次 Pause，不经过 refresh_device_state
+        //（此时命令线程已 join，无并发决策方）
         SDL_PauseAudioDevice(audio_device_);
         SDL_CloseAudioDevice(audio_device_);
         audio_device_ = 0;
@@ -380,6 +405,11 @@ void AudioEngine::Free() {
 
     // 管理器指针已随模块释放流程失效，置空防止 Free 后误用
     data_manager_ = nullptr;
+
+    // 单例不销毁：复位设备相关标志，防止 Free 后再次 Init 带入残留状态
+    device_suspended_.store(false);
+    audio_device_playing_.store(false);
+    audio_thread_id_.store(0);
 
     LL_MOE_CORE_INFO("AudioEngine::Free: 资源释放完成");
 }
@@ -558,13 +588,16 @@ bool AudioEngine::initialize_audio() {
             return false;
         }
         channels_[i].stream = streams_[i];
+        // 音量统一由 SDL 流增益应用：初始同步为通道默认音量
+        SDL_SetAudioStreamGain(streams_[i], channels_[i].volume.load());
         SDL_SetAudioStreamGetCallback(streams_[i], stream_callback, &channels_[i]);
     }
 
     // 设置 PostMix 回调
     SDL_SetAudioPostmixCallback(audio_device_, postmix_callback_wrapper, this);
 
-    // 初始化时设备暂停，等第一次 Play 时再 Resume
+    // 生命周期节点：设备创建后的初始 Pause，不经过 refresh_device_state
+    //（此时尚无任何通道与线程，之后一切转换均由 refresh 决策）
     SDL_PauseAudioDevice(audio_device_);
 
     LL_MOE_CORE_INFO("AudioEngine::init: 音频设备已打开，采样率 {}Hz，{}声道，{}个音频流",
@@ -633,26 +666,55 @@ void AudioEngine::update_stream_bindings() {
 }
 
 void AudioEngine::ensure_audio_device_running() {
-    if (!audio_device_playing_.load()) {
-        SDL_ResumeAudioDevice(audio_device_);
-        audio_device_playing_.store(true);
-    }
+    refresh_device_state();
 }
 
 void AudioEngine::stop_audio_device_if_idle() {
-    bool any_playing = false;
+    refresh_device_state();
+}
+
+bool AudioEngine::any_channel_playing() const {
     for (int i = 0; i < MAX_CHANNELS; ++i) {
         if (channels_[i].is_active.load() &&
             channels_[i].state.load() == MOE_AudioState::Playing) {
-            any_playing = true;
-            break;
+            return true;
         }
     }
+    return false;
+}
 
-    if (!any_playing && audio_device_playing_.load()) {
+void AudioEngine::refresh_device_state() {
+    // 设备状态唯一决策点：本函数是 audio_device_playing_ 的唯一写点，
+    // 也是全引擎唯一允许调用 SDL_Resume/PauseAudioDevice 的位置
+    //（initialize_audio / Free 的设备开关节点除外，两处已注释标明）。
+    // 音频回调线程禁止进入本函数（device_mutex_ 构成优先级反转入口）。
+    std::lock_guard<std::mutex> lock(device_mutex_);
+
+    bool should_run = !device_suspended_.load() && any_channel_playing();
+
+    if (should_run && !audio_device_playing_.load()) {
+        SDL_ResumeAudioDevice(audio_device_);
+        audio_device_playing_.store(true);
+    }
+    else if (!should_run && audio_device_playing_.load()) {
         SDL_PauseAudioDevice(audio_device_);
         audio_device_playing_.store(false);
     }
+}
+
+void AudioEngine::Suspend() {
+    device_suspended_.store(true);
+    refresh_device_state();
+}
+
+void AudioEngine::Resume() {
+    device_suspended_.store(false);
+    refresh_device_state();
+}
+
+bool AudioEngine::IsAudioThread() const {
+    SDL_ThreadID id = audio_thread_id_.load();
+    return id != 0 && id == SDL_GetCurrentThreadID();
 }
 
 // 命令处理线程
@@ -679,6 +741,10 @@ void AudioEngine::command_processor() {
         if (has_command) {
             process_command(cmd);
         }
+
+        // 周期自愈：每轮（≤10ms）对齐一次设备状态。自然播完、淡出完成等
+        // 漏网转换自动收敛，正确性不依赖任何单一事件的时序。
+        refresh_device_state();
     }
 
     LL_MOE_CORE_INFO("AudioEngine: 命令处理线程正在退出");
@@ -727,7 +793,12 @@ void AudioEngine::process_command(const Command& cmd) {
     case CommandType::PAUSE: {
         int ch = find_channel_by_key(cmd.key);
         if (ch != -1) {
-            PauseChannel(ch);
+            if (cmd.pause_action < 0) {
+                PauseChannel(ch);                              // 旧 toggle 语义
+            }
+            else {
+                SetChannelPaused(ch, cmd.pause_action == 1);  // 幂等 set-state
+            }
         }
         break;
     }
@@ -768,6 +839,10 @@ void AudioEngine::submit_command(const Command& cmd) {
 
 void SDLCALL AudioEngine::stream_callback(void* userdata, SDL_AudioStream* stream,
     int additional_amount, int total_amount) {
+    // 记录音频回调线程 ID（C API 线程门禁用；恒定值的原子写，开销可忽略）
+    AudioEngine* engine = Instance();
+    engine->audio_thread_id_.store(SDL_GetCurrentThreadID());
+
     auto* channel = static_cast<AudioChannel*>(userdata);
     if (!channel) {
         std::vector<uint8_t> silence(additional_amount, 0);
@@ -775,7 +850,6 @@ void SDLCALL AudioEngine::stream_callback(void* userdata, SDL_AudioStream* strea
         return;
     }
 
-    AudioEngine* engine = Instance();
     if (engine) {
         engine->handle_stream_data(channel, stream, additional_amount);
     }
@@ -813,7 +887,6 @@ void AudioEngine::handle_stream_data(AudioChannel* channel,
 
     uint64_t audio_total_frames = audio_data->get_total_frames();
     uint64_t current_pos = channel->read_position.load();
-    float volume = channel->volume.load();
     int loop_count = channel->loop_count.load();
     int current_loop = channel->current_loop.load();
     int channels_out = device_spec_.channels;
@@ -911,7 +984,7 @@ void AudioEngine::handle_stream_data(AudioChannel* channel,
                 for (int ch = 0; ch < channels_out; ++ch) {
                     int src_ch = ch % src_channels;
                     float sample = src[i * src_channels + src_ch] / 32768.0f;
-                    float_buffer[(output_offset + i) * channels_out + ch] += sample * volume;
+                    float_buffer[(output_offset + i) * channels_out + ch] += sample;
                 }
             }
             break;
@@ -922,7 +995,7 @@ void AudioEngine::handle_stream_data(AudioChannel* channel,
                 for (int ch = 0; ch < channels_out; ++ch) {
                     int src_ch = ch % src_channels;
                     float sample = src[i * src_channels + src_ch] / 2147483648.0f;
-                    float_buffer[(output_offset + i) * channels_out + ch] += sample * volume;
+                    float_buffer[(output_offset + i) * channels_out + ch] += sample;
                 }
             }
             break;
@@ -933,7 +1006,7 @@ void AudioEngine::handle_stream_data(AudioChannel* channel,
                 for (int ch = 0; ch < channels_out; ++ch) {
                     int src_ch = ch % src_channels;
                     float sample = src[i * src_channels + src_ch];
-                    float_buffer[(output_offset + i) * channels_out + ch] += sample * volume;
+                    float_buffer[(output_offset + i) * channels_out + ch] += sample;
                 }
             }
             break;
@@ -944,7 +1017,7 @@ void AudioEngine::handle_stream_data(AudioChannel* channel,
                 for (int ch = 0; ch < channels_out; ++ch) {
                     int src_ch = ch % src_channels;
                     float sample = (src[i * src_channels + src_ch] - 128) / 128.0f;
-                    float_buffer[(output_offset + i) * channels_out + ch] += sample * volume;
+                    float_buffer[(output_offset + i) * channels_out + ch] += sample;
                 }
             }
             break;
@@ -955,7 +1028,7 @@ void AudioEngine::handle_stream_data(AudioChannel* channel,
                 for (int ch = 0; ch < channels_out; ++ch) {
                     int src_ch = ch % src_channels;
                     float sample = src[i * src_channels + src_ch] / 128.0f;
-                    float_buffer[(output_offset + i) * channels_out + ch] += sample * volume;
+                    float_buffer[(output_offset + i) * channels_out + ch] += sample;
                 }
             }
             break;
@@ -1001,7 +1074,8 @@ void AudioEngine::handle_stream_data(AudioChannel* channel,
             -1;
 #endif
         execute_pending_callbacks(channel_id);
-        stop_audio_device_if_idle();
+        // 注：此处不做任何设备操作——音频回调线程禁止触碰设备状态
+        // （优先级反转入口），设备停表由命令线程的周期 refresh 收敛
     }
 
     // 将 F32 缓冲转换为设备输出格式并送入 stream

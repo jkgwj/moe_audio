@@ -17,6 +17,9 @@
 // 默认采样率
 #define AUDIO_DEFAULT_FREQUENCY 44100
 
+// 默认通道音量（轨道音量：跨播放/停止保留，Play 不重置）
+#define AUDIO_DEFAULT_VOLUME 0.7f
+
 // 默认声道数
 #define AUDIO_DEFAULT_CHANNELS 2
 
