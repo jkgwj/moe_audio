@@ -76,6 +76,7 @@ typedef enum MOE_AUDIO_RESULT {
     MOE_AUDIO_ERR_KEY_NOT_FOUND,      /**< 键未在资源清单中注册 */
     MOE_AUDIO_ERR_NOT_PLAYING,        /**< 键不在任何通道上播放（音效无处附着） */
     MOE_AUDIO_ERR_WRONG_THREAD,       /**< 音频回调线程内禁止的调用 */
+    MOE_AUDIO_ERR_FX_QUEUE_FULL,      /**< 音效操作队列满（非音频线程背压超时） */
     MOE_AUDIO_ERR_FAILED              /**< 一般性失败 */
 } moe_audio_result;
 
@@ -128,7 +129,7 @@ MOE_AUDIO_API moe_audio_result moe_audio_resume_all(void);
 /** 查询系统级挂起状态。 */
 MOE_AUDIO_API bool moe_audio_is_suspended(void);
 
-/* ── 走带控制（key 维度；play/stop/pause/resume 异步，fade_out 同步）── */
+/* ── 走带控制（key 维度；play/stop/pause/resume 异步命令）───────── */
 
 /** 自动分配通道播放。loop_count: -1 无限循环，N 播放 N 遍。 */
 MOE_AUDIO_API moe_audio_result moe_audio_play(const char* key, int32_t loop_count);
@@ -142,7 +143,9 @@ MOE_AUDIO_API moe_audio_result moe_audio_pause(const char* key);
 /** 幂等恢复：目标状态=播放中。重复提交不会翻转。 */
 MOE_AUDIO_API moe_audio_result moe_audio_resume(const char* key);
 
-/** 渐弱至静音后自动停止该键所在通道（同步执行于调用者线程）。 */
+/** 渐弱至静音后自动停止该键所在通道。
+ * 淡出音效经操作队列提交，最迟下一音频缓冲边界生效；队列满时
+ * 非音频线程返回 FX_QUEUE_FULL。 */
 MOE_AUDIO_API moe_audio_result moe_audio_fade_out(const char* key,
                                                   int64_t duration_ms);
 
@@ -213,7 +216,11 @@ MOE_AUDIO_API moe_audio_result moe_audio_get_channel_of(const char* key,
 MOE_AUDIO_API moe_audio_result moe_audio_get_key_of_channel(int32_t channel,
                                                             char* buf, size_t buf_size);
 
-/* ── 音效（key 维度；要求该键正在播放，否则 NOT_PLAYING）───────── */
+/* ── 音效（key 维度；要求该键正在播放，否则 NOT_PLAYING）─────────
+ * 生效时机：立即返回，变更最迟在下一个音频缓冲边界生效（10~50ms），
+ * 所有变更按提交总序应用，无交错丢失（clear 后紧跟的 add 不会误清）。
+ * 队列满：非音频线程经短背压后返回 FX_QUEUE_FULL；音频线程内为尽力而为
+ * （丢弃并记日志）。链上同时存活上限 128 个音效，超出丢弃。 */
 
 MOE_AUDIO_API moe_audio_result moe_audio_fx_add_echo(const char* key,
                                                       float delay_ms, float decay);
@@ -229,7 +236,9 @@ MOE_AUDIO_API moe_audio_result moe_audio_fx_add_fade_in(const char* key,
 /** 清空该键所在通道的全部音效。 */
 MOE_AUDIO_API moe_audio_result moe_audio_fx_clear(const char* key);
 
-/* ── 音效（全局混音后；作用于所有通道）─────────────────────────── */
+/* ── 音效（全局混音后；作用于所有通道）───────────────────────────
+ * 时序同上；另注：全局链仅在音频设备运行时排空应用——挂起/无活跃通道
+ * 期间提交的全局音效操作停环等待，恢复后按序生效。 */
 
 MOE_AUDIO_API moe_audio_result moe_audio_fx_global_add_echo(float delay_ms, float decay);
 MOE_AUDIO_API moe_audio_result moe_audio_fx_global_add_reverb(float room_size, float damping,
@@ -259,7 +268,9 @@ MOE_AUDIO_API moe_audio_result moe_audio_fx_clear_channel(int32_t channel);
 /* ── 自定义 DSP（混音后、输出硬件前）───────────────────────────── */
 
 /** 设置全局混音后处理回调；fn 为 NULL 时等价于清空。
- *  回调在音频设备线程触发，线程约束见头注释 6。 */
+ *  回调在音频设备线程触发，线程约束见头注释 6。
+ *  回调内调用音效接口（fx_*，含全局组）合法：与同步回调同走零锁提交路径。
+ *  全局音效变更仅在设备运行时排空生效（挂起期间停环等待）。 */
 MOE_AUDIO_API moe_audio_result moe_audio_set_postmix_handler(moe_audio_postmix_fn fn,
                                                              void* user_data);
 MOE_AUDIO_API moe_audio_result moe_audio_clear_postmix_handler(void);
@@ -267,7 +278,8 @@ MOE_AUDIO_API moe_audio_result moe_audio_clear_postmix_handler(void);
 /* ── 同步回调 ─────────────────────────────────────────────────── */
 
 /** 注册同步回调。ms >= 0：播放到该毫秒时触发；ms < 0：播放结束/停止时触发。
- *  回调在 SDL 音频线程执行，约束见头注释 6。 */
+ *  回调在 SDL 音频线程执行，约束见头注释 6。
+ *  回调内调用音效接口（fx_*）合法：经线程私有暂存提交，零锁零分配。 */
 MOE_AUDIO_API moe_audio_result moe_audio_add_sync_callback(const char* key, int64_t ms,
                                                            moe_audio_callback fn,
                                                            void* user_data);

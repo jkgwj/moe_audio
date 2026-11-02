@@ -311,8 +311,9 @@ public:
      * 资源未播放时仅打印警告并丢弃该音效
      * @param key 音频资源唯一标识
      * @param effect 音效对象独占指针
+     * @return 音效已提交返回 true；音效操作队列满（背压超时）返回 false
      */
-    void add_effect(AudioKey key, std::unique_ptr<AudioEffect> effect);
+    bool add_effect(AudioKey key, std::unique_ptr<AudioEffect> effect);
 
     /**
      * @brief 清空指定音频资源所在通道的所有音效
@@ -325,8 +326,9 @@ public:
      * 通道未播放时保留音效，下次播放自动生效
      * @param channel 目标通道编号
      * @param effect 音效对象独占指针
+     * @return 音效已提交返回 true；音效操作队列满（背压超时）返回 false
      */
-    void add_effect_to_channel(int channel, std::unique_ptr<AudioEffect> effect);
+    bool add_effect_to_channel(int channel, std::unique_ptr<AudioEffect> effect);
 
     /**
      * @brief 清空指定通道的所有音效
@@ -335,24 +337,27 @@ public:
     void clear_channel_effects(int channel);
 
     /**
-     * @brief 音频淡出：渐变降低音量，完成后自动暂停
+     * @brief 音频淡出：渐变降低音量，完成后自动停止通道
      * @param key 音频资源唯一标识
      * @param duration_ms 淡出过渡时长，单位毫秒，默认 500ms
+     * @return 淡出音效已提交返回 true；音效操作队列满（背压超时）返回 false
      */
-    void fade_out(AudioKey key, int duration_ms = 500);
+    bool fade_out(AudioKey key, int duration_ms = 500);
 
     /**
-     * @brief 指定通道执行音频淡出，完成后自动暂停
+     * @brief 指定通道执行音频淡出，完成后自动停止通道
      * @param channel 目标通道编号
      * @param duration_ms 淡出过渡时长，单位毫秒，默认 500ms
+     * @return 淡出音效已提交返回 true；音效操作队列满（背压超时）返回 false
      */
-    void fade_out_channel(int channel, int duration_ms = 500);
+    bool fade_out_channel(int channel, int duration_ms = 500);
 
     /**
      * @brief 添加全局混音后音效（所有通道混音完成后统一处理）
      * @param effect 音效对象独占指针
+     * @return 音效已提交返回 true；音效操作队列满（背压超时）返回 false
      */
-    void add_global_effect(std::unique_ptr<AudioEffect> effect);
+    bool add_global_effect(std::unique_ptr<AudioEffect> effect);
 
     /**
      * @brief 清空所有全局混音后音效

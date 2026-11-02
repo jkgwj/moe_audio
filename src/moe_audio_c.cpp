@@ -20,7 +20,6 @@
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
-#include <cstring>
 #include <mutex>
 #include <string>
 
@@ -238,7 +237,10 @@ moe_audio_result moe_audio_fade_out(const char* key, int64_t duration_ms) {
         set_error("key 为空");
         return MOE_AUDIO_ERR_INVALID_ARGUMENT;
     }
-    e->fade_out(key, static_cast<int>(duration_ms));
+    if (!e->fade_out(key, static_cast<int>(duration_ms))) {
+        set_error("音效操作队列已满");
+        return MOE_AUDIO_ERR_FX_QUEUE_FULL;
+    }
     return MOE_AUDIO_OK;
 }
 
@@ -314,7 +316,10 @@ moe_audio_result moe_audio_fade_out_channel(int32_t channel, int64_t duration_ms
         set_error("通道越界: %d", channel);
         return MOE_AUDIO_ERR_INVALID_ARGUMENT;
     }
-    e->fade_out_channel(channel, static_cast<int>(duration_ms));
+    if (!e->fade_out_channel(channel, static_cast<int>(duration_ms))) {
+        set_error("音效操作队列已满");
+        return MOE_AUDIO_ERR_FX_QUEUE_FULL;
+    }
     return MOE_AUDIO_OK;
 }
 
@@ -541,7 +546,10 @@ moe_audio_result moe_audio_fx_add_echo(const char* key, float delay_ms, float de
     moe_audio_result pre = check_key_playing(e, key);
     if (pre != MOE_AUDIO_OK) return pre;
 
-    e->add_effect(key, std::make_unique<EchoEffect>(delay_ms, decay));
+    if (!e->add_effect(key, std::make_unique<EchoEffect>(delay_ms, decay))) {
+        set_error("音效操作队列已满");
+        return MOE_AUDIO_ERR_FX_QUEUE_FULL;
+    }
     return MOE_AUDIO_OK;
 }
 
@@ -556,7 +564,10 @@ moe_audio_result moe_audio_fx_add_reverb(const char* key, float room_size, float
     moe_audio_result pre = check_key_playing(e, key);
     if (pre != MOE_AUDIO_OK) return pre;
 
-    e->add_effect(key, std::make_unique<ReverbEffect>(room_size, damping, wet, dry));
+    if (!e->add_effect(key, std::make_unique<ReverbEffect>(room_size, damping, wet, dry))) {
+        set_error("音效操作队列已满");
+        return MOE_AUDIO_ERR_FX_QUEUE_FULL;
+    }
     return MOE_AUDIO_OK;
 }
 
@@ -570,7 +581,10 @@ moe_audio_result moe_audio_fx_add_lowpass(const char* key, float cutoff_hz) {
     moe_audio_result pre = check_key_playing(e, key);
     if (pre != MOE_AUDIO_OK) return pre;
 
-    e->add_effect(key, std::make_unique<LowpassEffect>(cutoff_hz));
+    if (!e->add_effect(key, std::make_unique<LowpassEffect>(cutoff_hz))) {
+        set_error("音效操作队列已满");
+        return MOE_AUDIO_ERR_FX_QUEUE_FULL;
+    }
     return MOE_AUDIO_OK;
 }
 
@@ -584,7 +598,10 @@ moe_audio_result moe_audio_fx_add_highpass(const char* key, float cutoff_hz) {
     moe_audio_result pre = check_key_playing(e, key);
     if (pre != MOE_AUDIO_OK) return pre;
 
-    e->add_effect(key, std::make_unique<HighpassEffect>(cutoff_hz));
+    if (!e->add_effect(key, std::make_unique<HighpassEffect>(cutoff_hz))) {
+        set_error("音效操作队列已满");
+        return MOE_AUDIO_ERR_FX_QUEUE_FULL;
+    }
     return MOE_AUDIO_OK;
 }
 
@@ -599,8 +616,11 @@ moe_audio_result moe_audio_fx_add_fade_in(const char* key, int64_t duration_ms,
     moe_audio_result pre = check_key_playing(e, key);
     if (pre != MOE_AUDIO_OK) return pre;
 
-    e->add_effect(key, std::make_unique<FadeInEffect>(
-        static_cast<int>(duration_ms), start_vol, target_vol));
+    if (!e->add_effect(key, std::make_unique<FadeInEffect>(
+            static_cast<int>(duration_ms), start_vol, target_vol))) {
+        set_error("音效操作队列已满");
+        return MOE_AUDIO_ERR_FX_QUEUE_FULL;
+    }
     return MOE_AUDIO_OK;
 }
 
@@ -620,7 +640,10 @@ moe_audio_result moe_audio_fx_clear(const char* key) {
 moe_audio_result moe_audio_fx_global_add_echo(float delay_ms, float decay) {
     AudioEngine* e = eng_or_error();
     if (!e) return MOE_AUDIO_ERR_NOT_INITIALIZED;
-    e->add_global_effect(std::make_unique<EchoEffect>(delay_ms, decay));
+    if (!e->add_global_effect(std::make_unique<EchoEffect>(delay_ms, decay))) {
+        set_error("音效操作队列已满");
+        return MOE_AUDIO_ERR_FX_QUEUE_FULL;
+    }
     return MOE_AUDIO_OK;
 }
 
@@ -628,21 +651,30 @@ moe_audio_result moe_audio_fx_global_add_reverb(float room_size, float damping,
                                                 float wet, float dry) {
     AudioEngine* e = eng_or_error();
     if (!e) return MOE_AUDIO_ERR_NOT_INITIALIZED;
-    e->add_global_effect(std::make_unique<ReverbEffect>(room_size, damping, wet, dry));
+    if (!e->add_global_effect(std::make_unique<ReverbEffect>(room_size, damping, wet, dry))) {
+        set_error("音效操作队列已满");
+        return MOE_AUDIO_ERR_FX_QUEUE_FULL;
+    }
     return MOE_AUDIO_OK;
 }
 
 moe_audio_result moe_audio_fx_global_add_lowpass(float cutoff_hz) {
     AudioEngine* e = eng_or_error();
     if (!e) return MOE_AUDIO_ERR_NOT_INITIALIZED;
-    e->add_global_effect(std::make_unique<LowpassEffect>(cutoff_hz));
+    if (!e->add_global_effect(std::make_unique<LowpassEffect>(cutoff_hz))) {
+        set_error("音效操作队列已满");
+        return MOE_AUDIO_ERR_FX_QUEUE_FULL;
+    }
     return MOE_AUDIO_OK;
 }
 
 moe_audio_result moe_audio_fx_global_add_highpass(float cutoff_hz) {
     AudioEngine* e = eng_or_error();
     if (!e) return MOE_AUDIO_ERR_NOT_INITIALIZED;
-    e->add_global_effect(std::make_unique<HighpassEffect>(cutoff_hz));
+    if (!e->add_global_effect(std::make_unique<HighpassEffect>(cutoff_hz))) {
+        set_error("音效操作队列已满");
+        return MOE_AUDIO_ERR_FX_QUEUE_FULL;
+    }
     return MOE_AUDIO_OK;
 }
 
@@ -650,8 +682,11 @@ moe_audio_result moe_audio_fx_global_add_fade_in(int64_t duration_ms,
                                                  float start_vol, float target_vol) {
     AudioEngine* e = eng_or_error();
     if (!e) return MOE_AUDIO_ERR_NOT_INITIALIZED;
-    e->add_global_effect(std::make_unique<FadeInEffect>(
-        static_cast<int>(duration_ms), start_vol, target_vol));
+    if (!e->add_global_effect(std::make_unique<FadeInEffect>(
+            static_cast<int>(duration_ms), start_vol, target_vol))) {
+        set_error("音效操作队列已满");
+        return MOE_AUDIO_ERR_FX_QUEUE_FULL;
+    }
     return MOE_AUDIO_OK;
 }
 
@@ -671,7 +706,10 @@ moe_audio_result moe_audio_fx_add_echo_to_channel(int32_t channel, float delay_m
         set_error("通道越界: %d", channel);
         return MOE_AUDIO_ERR_INVALID_ARGUMENT;
     }
-    e->add_effect_to_channel(channel, std::make_unique<EchoEffect>(delay_ms, decay));
+    if (!e->add_effect_to_channel(channel, std::make_unique<EchoEffect>(delay_ms, decay))) {
+        set_error("音效操作队列已满");
+        return MOE_AUDIO_ERR_FX_QUEUE_FULL;
+    }
     return MOE_AUDIO_OK;
 }
 
@@ -683,8 +721,11 @@ moe_audio_result moe_audio_fx_add_reverb_to_channel(int32_t channel, float room_
         set_error("通道越界: %d", channel);
         return MOE_AUDIO_ERR_INVALID_ARGUMENT;
     }
-    e->add_effect_to_channel(channel,
-        std::make_unique<ReverbEffect>(room_size, damping, wet, dry));
+    if (!e->add_effect_to_channel(channel,
+        std::make_unique<ReverbEffect>(room_size, damping, wet, dry))) {
+        set_error("音效操作队列已满");
+        return MOE_AUDIO_ERR_FX_QUEUE_FULL;
+    }
     return MOE_AUDIO_OK;
 }
 
@@ -695,7 +736,10 @@ moe_audio_result moe_audio_fx_add_lowpass_to_channel(int32_t channel, float cuto
         set_error("通道越界: %d", channel);
         return MOE_AUDIO_ERR_INVALID_ARGUMENT;
     }
-    e->add_effect_to_channel(channel, std::make_unique<LowpassEffect>(cutoff_hz));
+    if (!e->add_effect_to_channel(channel, std::make_unique<LowpassEffect>(cutoff_hz))) {
+        set_error("音效操作队列已满");
+        return MOE_AUDIO_ERR_FX_QUEUE_FULL;
+    }
     return MOE_AUDIO_OK;
 }
 
@@ -706,7 +750,10 @@ moe_audio_result moe_audio_fx_add_highpass_to_channel(int32_t channel, float cut
         set_error("通道越界: %d", channel);
         return MOE_AUDIO_ERR_INVALID_ARGUMENT;
     }
-    e->add_effect_to_channel(channel, std::make_unique<HighpassEffect>(cutoff_hz));
+    if (!e->add_effect_to_channel(channel, std::make_unique<HighpassEffect>(cutoff_hz))) {
+        set_error("音效操作队列已满");
+        return MOE_AUDIO_ERR_FX_QUEUE_FULL;
+    }
     return MOE_AUDIO_OK;
 }
 
@@ -718,8 +765,11 @@ moe_audio_result moe_audio_fx_add_fade_in_to_channel(int32_t channel, int64_t du
         set_error("通道越界: %d", channel);
         return MOE_AUDIO_ERR_INVALID_ARGUMENT;
     }
-    e->add_effect_to_channel(channel, std::make_unique<FadeInEffect>(
-        static_cast<int>(duration_ms), start_vol, target_vol));
+    if (!e->add_effect_to_channel(channel, std::make_unique<FadeInEffect>(
+            static_cast<int>(duration_ms), start_vol, target_vol))) {
+        set_error("音效操作队列已满");
+        return MOE_AUDIO_ERR_FX_QUEUE_FULL;
+    }
     return MOE_AUDIO_OK;
 }
 

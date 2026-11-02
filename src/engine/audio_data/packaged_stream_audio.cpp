@@ -1,7 +1,6 @@
 #include "audio_data/packaged_stream_audio.h"
 #include "LL_MOE_LOG.h"
 #include <chrono>
-#include <cstring>
 
 PackagedStreamAudioData::PackagedStreamAudioData(const std::string& file_path,
                                                  const std::string& credential,

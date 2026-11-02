@@ -88,7 +88,8 @@ void AudioEngine::Play_ex(AudioKey key, int channel, int loop_count) {
     }
 
     // 清理已完成的效果 (如上次的 FadeOutEffect)，保留用户新添加的 (如 FadeInEffect)
-    ch.pre_effects.remove_completed();
+    // compact 经操作队列提交，下个缓冲边界应用——遍历早已跳过完成音效，延迟无害
+    ch.pre_effects.compact(IsAudioThread());
     ch.pre_effects.reset();
 
     ch.audio_key = key;
@@ -395,6 +396,13 @@ void AudioEngine::Free() {
         audio_device_ = 0;
     }
 
+    // 音效链全清：设备已关、命令线程已 join，无任何并发——
+    // 释放操作环/暂存/生效链/处置环中的全部音效对象（修既有泄漏）
+    for (auto& channel : channels_) {
+        channel.pre_effects.destroy_all();
+    }
+    global_effects_.destroy_all();
+
     {
         std::lock_guard<std::mutex> lock(cache_mutex_);
         audio_cache_.clear();
@@ -416,18 +424,23 @@ void AudioEngine::Free() {
 
 // 音效
 
-void AudioEngine::add_effect(AudioKey key,
+bool AudioEngine::add_effect(AudioKey key,
     std::unique_ptr<AudioEffect> effect) {
     if (!effect) {
         LL_MOE_CORE_WARN("AudioEngine::add_effect: effect 为空");
-        return;
+        return false;
     }
     int channel = find_channel_by_key(key);
     if (channel == -1) {
         LL_MOE_CORE_WARN("AudioEngine::add_effect: key={} 未在播放，效果未添加", key);
-        return;
+        return false;
     }
-    channels_[channel].pre_effects.add_effect(std::move(effect));
+    std::shared_ptr<AudioEffect> fx = std::move(effect);
+    if (!channels_[channel].pre_effects.add_effect(std::move(fx), IsAudioThread())) {
+        LL_MOE_CORE_ERROR("AudioEngine::add_effect: 音效操作队列已满，key={}", key);
+        return false;
+    }
+    return true;
 }
 
 void AudioEngine::clear_effects(AudioKey key) {
@@ -436,20 +449,25 @@ void AudioEngine::clear_effects(AudioKey key) {
         LL_MOE_CORE_WARN("AudioEngine::clear_effects: key={} 未在播放", key);
         return;
     }
-    channels_[channel].pre_effects.clear();
+    channels_[channel].pre_effects.clear(IsAudioThread());
 }
 
-void AudioEngine::add_effect_to_channel(int channel,
+bool AudioEngine::add_effect_to_channel(int channel,
     std::unique_ptr<AudioEffect> effect) {
     if (channel < 0 || channel >= MAX_CHANNELS) {
         LL_MOE_CORE_WARN("AudioEngine::add_effect_to_channel: channel={} 越界", channel);
-        return;
+        return false;
     }
     if (!effect) {
         LL_MOE_CORE_WARN("AudioEngine::add_effect_to_channel: effect 为空");
-        return;
+        return false;
     }
-    channels_[channel].pre_effects.add_effect(std::move(effect));
+    std::shared_ptr<AudioEffect> fx = std::move(effect);
+    if (!channels_[channel].pre_effects.add_effect(std::move(fx), IsAudioThread())) {
+        LL_MOE_CORE_ERROR("AudioEngine::add_effect_to_channel: 音效操作队列已满");
+        return false;
+    }
+    return true;
 }
 
 void AudioEngine::clear_channel_effects(int channel) {
@@ -457,62 +475,76 @@ void AudioEngine::clear_channel_effects(int channel) {
         LL_MOE_CORE_WARN("AudioEngine::clear_channel_effects: channel={} 越界", channel);
         return;
     }
-    channels_[channel].pre_effects.clear();
+    channels_[channel].pre_effects.clear(IsAudioThread());
 }
 
-void AudioEngine::fade_out(AudioKey key, int duration_ms) {
+bool AudioEngine::fade_out(AudioKey key, int duration_ms) {
     int channel = find_channel_by_key(key);
     if (channel == -1) {
         LL_MOE_CORE_WARN("AudioEngine::fade_out: key={} 未在播放", key);
-        return;
+        return false;
     }
 
     AudioChannel& ch = channels_[channel];
     if (ch.state.load() != MOE_AudioState::Playing) {
         LL_MOE_CORE_WARN("AudioEngine::fade_out: key={} 对应通道 {} 未在播放状态", key, channel);
-        return;
+        return false;
     }
 
-    auto effect = std::make_unique<FadeOutEffect>(duration_ms, 1.0f, 0.0f);
+    auto effect = std::make_shared<FadeOutEffect>(duration_ms, 1.0f, 0.0f);
     effect->set_done_callback([&ch]() {
         ch.fade_out_done.store(true);
         });
-    ch.pre_effects.add_effect(std::move(effect));
+    if (!ch.pre_effects.add_effect(std::move(effect), IsAudioThread())) {
+        LL_MOE_CORE_ERROR("AudioEngine::fade_out: 音效操作队列已满，key={}", key);
+        return false;
+    }
 
     LL_MOE_CORE_DEBUG("AudioEngine::fade_out: key={} 通道 {}，淡出时长 {}毫秒",
         key, channel, duration_ms);
+    return true;
 }
 
-void AudioEngine::fade_out_channel(int channel, int duration_ms) {
+bool AudioEngine::fade_out_channel(int channel, int duration_ms) {
     if (channel < 0 || channel >= MAX_CHANNELS) {
         LL_MOE_CORE_WARN("AudioEngine::fade_out_channel: channel={} 越界", channel);
-        return;
+        return false;
     }
 
     AudioChannel& ch = channels_[channel];
     if (ch.state.load() != MOE_AudioState::Playing) {
         LL_MOE_CORE_WARN("AudioEngine::fade_out_channel: channel={} 未在播放状态", channel);
-        return;
+        return false;
     }
 
-    auto effect = std::make_unique<FadeOutEffect>(duration_ms, 1.0f, 0.0f);
+    auto effect = std::make_shared<FadeOutEffect>(duration_ms, 1.0f, 0.0f);
     effect->set_done_callback([&ch]() {
         ch.fade_out_done.store(true);
         });
-    ch.pre_effects.add_effect(std::move(effect));
+    if (!ch.pre_effects.add_effect(std::move(effect), IsAudioThread())) {
+        LL_MOE_CORE_ERROR("AudioEngine::fade_out_channel: 音效操作队列已满");
+        return false;
+    }
 
     LL_MOE_CORE_DEBUG("AudioEngine::fade_out_channel: channel={}，淡出时长 {}毫秒",
         channel, duration_ms);
+    return true;
 }
 
-void AudioEngine::add_global_effect(std::unique_ptr<AudioEffect> effect) {
-    if (effect) {
-        global_effects_.add_effect(std::move(effect));
+bool AudioEngine::add_global_effect(std::unique_ptr<AudioEffect> effect) {
+    if (!effect) {
+        return false;
     }
+    std::shared_ptr<AudioEffect> fx = std::move(effect);
+    if (!global_effects_.add_effect(std::move(fx), IsAudioThread())) {
+        LL_MOE_CORE_ERROR("AudioEngine::add_global_effect: 音效操作队列已满");
+        return false;
+    }
+    return true;
 }
 
 void AudioEngine::clear_global_effects() {
-    global_effects_.clear();
+    global_effects_.clear(IsAudioThread());
 }
 
 // PostMix 回调
@@ -745,6 +777,13 @@ void AudioEngine::command_processor() {
         // 周期自愈：每轮（≤10ms）对齐一次设备状态。自然播完、淡出完成等
         // 漏网转换自动收敛，正确性不依赖任何单一事件的时序。
         refresh_device_state();
+
+        // 回收退役音效：处置环 → 命令线程析构（音频线程永不析构 fx）。
+        // 环空时为一次原子读，常态近零成本。
+        for (int i = 0; i < MAX_CHANNELS; ++i) {
+            channels_[i].pre_effects.reclaim();
+        }
+        global_effects_.reclaim();
     }
 
     LL_MOE_CORE_INFO("AudioEngine: 命令处理线程正在退出");
@@ -1052,10 +1091,10 @@ void AudioEngine::handle_stream_data(AudioChannel* channel,
         check_sync_callbacks(channel_id, current_time_ms);
     }
 
-    // 应用 per-channel 效果链
-    if (channel->pre_effects.count() > 0 && output_offset > 0) {
+    // 排空音效操作（按提交总序应用）并执行 per-channel 效果链
+    if (output_offset > 0) {
         int effect_frames = static_cast<int>(output_offset / channels_out);
-        channel->pre_effects.process(float_buffer, effect_frames,
+        channel->pre_effects.drain_and_process(float_buffer, effect_frames,
             channels_out, device_spec_.freq);
     }
 
@@ -1135,7 +1174,10 @@ void SDLCALL AudioEngine::postmix_callback_wrapper(void* userdata,
     }
     frames /= channels;
 
-    engine->global_effects_.process(buffer, frames, channels, engine->device_spec_.freq);
+    // 排空全局音效操作（按提交总序应用）后执行全局效果链
+    // 注：全局链仅设备运行时排空——挂起/无活跃通道期间的操作停环待恢复
+    engine->global_effects_.drain_and_process(buffer, frames, channels,
+                                               engine->device_spec_.freq);
 
     // 调用用户自定义 PostMix 回调
     if (engine->postmix_callback_) {
