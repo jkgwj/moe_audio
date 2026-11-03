@@ -55,10 +55,6 @@ void AudioEngine::Play(AudioKey key) {
 }
 
 void AudioEngine::Play_ex(AudioKey key, int loop_count) {
-    if (++operations_count_ >= CLEANUP_INTERVAL) {
-        operations_count_.store(0);
-        cleanup_audio_cache();
-    }
     Command cmd{ CommandType::PLAY, key, -1, loop_count, 0.0f, 0 };
     submit_command(cmd);
 }
@@ -69,7 +65,8 @@ void AudioEngine::Play_ex(AudioKey key, int channel, int loop_count) {
         return;
     }
 
-    AudioBase* audio_data = get_audio_data(key);
+    // 锁外懒加载：get_audio_data 永不在持 setup_mutex 时调用（锁层级）
+    std::shared_ptr<AudioBase> audio_data = get_audio_data(key);
     if (!audio_data || !audio_data->is_valid()) {
         LL_MOE_CORE_ERROR("AudioEngine::Play_ex: 无效的音频数据");
         return;
@@ -77,69 +74,82 @@ void AudioEngine::Play_ex(AudioKey key, int channel, int loop_count) {
 
     AudioChannel& ch = channels_[channel];
 
-    // 通道冲突处理: 指定通道已有音频在播放/暂停
-    // 1) 先设状态 → 2) update_stream_bindings (阻塞到音频线程安全) → 3) 改数据
-    if (ch.is_active.load()) {
-        ch.state.store(MOE_AudioState::Paused);
-        ch.is_active.store(false);
-        ch.fade_out_done.store(false);
-        execute_pending_callbacks(channel);
-        update_stream_bindings();  // SDL3 device lock 保证此时无 in-flight 回调
-    }
-
-    // 清理已完成的效果 (如上次的 FadeOutEffect)，保留用户新添加的 (如 FadeInEffect)
-    // compact 经操作队列提交，下个缓冲边界应用——遍历早已跳过完成音效，延迟无害
-    ch.pre_effects.compact(IsAudioThread());
-    ch.pre_effects.reset();
-
-    ch.audio_key = key;
-
-    // 流式数据: 每次 Play 创建新实例
-    // PCM 数据: 共享缓存中的实例
-    if (auto* stream_src = dynamic_cast<StreamAudioData*>(audio_data)) {
-        ch.shared_audio_data = nullptr;
-        ch.stream_data = stream_src->clone();
-        if (!ch.stream_data->open()) {
+    // 锁外提前克隆/打开流数据（重 I/O 不持通道锁；失败时通道现状不受影响）
+    std::unique_ptr<StreamAudioData> new_stream;
+    if (auto* stream_src = dynamic_cast<StreamAudioData*>(audio_data.get())) {
+        new_stream = stream_src->clone();
+        if (!new_stream || !new_stream->open()) {
             LL_MOE_CORE_ERROR("AudioEngine::Play_ex: 打开流数据失败");
-            ch.stream_data.reset();
             return;
         }
     }
-    else {
-        ch.shared_audio_data = audio_data;
-        ch.stream_data.reset();
+
+    // 通道冲突处理: 指定通道已有音频在播放/暂停
+    // 1) 先设状态 → 2) update_stream_bindings (阻塞到音频线程安全) → 3) 改数据
+    // 两段式：段A 抢占解绑、段B 赋值上马；段间释放锁，并发 setup 以段B 后到者整组胜出
+    {
+        std::lock_guard<std::mutex> lock(ch.setup_mutex);
+        if (ch.is_active.load()) {
+            ch.state.store(MOE_AudioState::Paused);
+            ch.is_active.store(false);
+            ch.fade_out_done.store(false);
+            execute_pending_callbacks(channel);
+            update_stream_bindings();  // SDL3 device lock 保证此时无 in-flight 回调
+        }
+
+        // 清理已完成的效果 (如上次的 FadeOutEffect)，保留用户新添加的 (如 FadeInEffect)
+        // compact 经操作队列提交，下个缓冲边界应用——遍历早已跳过完成音效，延迟无害
+        ch.pre_effects.compact(IsAudioThread());
+        ch.pre_effects.reset();
     }
 
-    // 移动消耗同步回调队列 (从 AudioBase 取出，一次性消耗)
-    std::queue<_AudioSyncfunc> new_sync_queue;
-    std::vector<_AudioSyncfunc> new_pending;
+    // 段B：赋值上马（数据字段先写、状态原子量最后写——音频线程读侧协议）
+    {
+        std::lock_guard<std::mutex> lock(ch.setup_mutex);
 
-    std::queue<_AudioSyncfunc> source_queue;
-    std::swap(source_queue, audio_data->info.sync_func_queue);
-    while (!source_queue.empty()) {
-        auto sf = source_queue.front();
-        source_queue.pop();
-        if (sf.ms >= 0) {
-            new_sync_queue.push(sf);
+        ch.audio_key = key;
+
+        // 流式数据: 每次 Play 创建新实例；PCM 数据: 共享缓存实例（协同所有权）
+        if (new_stream) {
+            ch.shared_audio_data.reset();
+            ch.stream_data = std::move(new_stream);
         }
         else {
-            new_pending.push_back(sf);
+            ch.shared_audio_data = audio_data;
+            ch.stream_data.reset();
         }
-    }
 
-    {
-        std::lock_guard<std::mutex> lock(ch.queue_mutex);
-        ch.sync_queue = std::move(new_sync_queue);
-        ch.pending_callbacks = std::move(new_pending);
-    }
+        // 移动消耗同步回调队列 (从 AudioBase 取出，一次性消耗)
+        std::queue<_AudioSyncfunc> new_sync_queue;
+        std::vector<_AudioSyncfunc> new_pending;
 
-    ch.state.store(MOE_AudioState::Playing);
-    ch.is_active.store(true);
-    // 轨道音量语义：Play 不重置音量，保持 set 后的值（默认 AUDIO_DEFAULT_VOLUME）
-    ch.read_position.store(0);
-    ch.samples_played.store(0);
-    ch.loop_count.store(loop_count);
-    ch.current_loop.store(0);
+        std::queue<_AudioSyncfunc> source_queue;
+        std::swap(source_queue, audio_data->info.sync_func_queue);
+        while (!source_queue.empty()) {
+            auto sf = source_queue.front();
+            source_queue.pop();
+            if (sf.ms >= 0) {
+                new_sync_queue.push(std::move(sf));
+            }
+            else {
+                new_pending.push_back(std::move(sf));
+            }
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(ch.queue_mutex);
+            ch.sync_queue = std::move(new_sync_queue);
+            ch.pending_callbacks = std::move(new_pending);
+        }
+
+        ch.read_position.store(0);
+        ch.samples_played.store(0);
+        ch.loop_count.store(loop_count);
+        ch.current_loop.store(0);
+        ch.state.store(MOE_AudioState::Playing);
+        ch.is_active.store(true);
+        // 轨道音量语义：Play 不重置音量，保持 set 后的值（默认 AUDIO_DEFAULT_VOLUME）
+    }
 
     update_stream_bindings();
     ensure_audio_device_running();
@@ -158,12 +168,15 @@ void AudioEngine::StopChannel(int channel) {
     AudioChannel& ch = channels_[channel];
     if (!ch.is_active.load()) return;
 
-    if (ch.stream_data) {
-        ch.stream_data->close();
+    {
+        std::lock_guard<std::mutex> lock(ch.setup_mutex);
+        if (ch.stream_data) {
+            ch.stream_data->close();
+        }
+        ch.state.store(MOE_AudioState::Stoped);
+        ch.is_active.store(false);
+        ch.shared_audio_data.reset();
     }
-    ch.state.store(MOE_AudioState::Stoped);
-    ch.is_active.store(false);
-    ch.shared_audio_data = nullptr;
     ch.read_position.store(0);
     ch.samples_played.store(0);
     ch.current_loop.store(0);
@@ -221,7 +234,10 @@ void AudioEngine::SetChannelPaused(int channel, bool paused) {
 
 void AudioEngine::clear_channel(int id) {
     if (id >= 0 && id < MAX_CHANNELS) {
-        channels_[id].clear();
+        {
+            std::lock_guard<std::mutex> lock(channels_[id].setup_mutex);
+            channels_[id].clear();
+        }
         update_stream_bindings();
         stop_audio_device_if_idle();
         LL_MOE_CORE_DEBUG("AudioEngine::clear_channel: 通道 {} 已清空", id);
@@ -229,26 +245,27 @@ void AudioEngine::clear_channel(int id) {
 }
 
 MOE_AudioState AudioEngine::get_state(AudioKey key) {
-    // 遍历全部通道: 同一 key 可能出现在多个通道上，取最活跃的状态
-    // Playing > Paused > 其他
+    // 单遍扫描: 同一 key 可能出现在多个通道上，取最活跃的状态
+    // Playing > Paused > 其他；数据字段读取逐通道持 setup_mutex（短临界区，
+    // 至多持一把），cache 检查在扫描锁全部释放之后（锁层级：不反向嵌套）
+    bool has_paused = false;
+    bool has_key = false;
     for (int i = 0; i < MAX_CHANNELS; ++i) {
-        if (channels_[i].audio_key == key &&
-            channels_[i].state.load() == MOE_AudioState::Playing) {
-            return MOE_AudioState::Playing;
-        }
-    }
-    for (int i = 0; i < MAX_CHANNELS; ++i) {
-        if (channels_[i].audio_key == key &&
-            channels_[i].state.load() == MOE_AudioState::Paused) {
-            return MOE_AudioState::Paused;
-        }
-    }
-    // 有通道持有该 key 但非活跃状态 (Stoped/Completed/Error)
-    for (int i = 0; i < MAX_CHANNELS; ++i) {
+        std::lock_guard<std::mutex> lock(channels_[i].setup_mutex);
         if (channels_[i].audio_key == key) {
-            return MOE_AudioState::Stoped;
+            has_key = true;
+            MOE_AudioState s = channels_[i].state.load();
+            if (s == MOE_AudioState::Playing) {
+                return MOE_AudioState::Playing;
+            }
+            if (s == MOE_AudioState::Paused) {
+                has_paused = true;
+            }
         }
     }
+    if (has_paused) return MOE_AudioState::Paused;
+    // 有通道持有该 key 但非活跃状态 (Stoped/Completed/Error)
+    if (has_key) return MOE_AudioState::Stoped;
     // 不在任何通道上，检查引擎缓存中是否存在
     {
         std::lock_guard<std::mutex> lock(cache_mutex_);
@@ -292,7 +309,7 @@ void AudioEngine::set_loop_count(AudioKey key, int loop_count) {
     submit_command(cmd);
 }
 
-AudioBase* AudioEngine::get_data(AudioKey key) {
+std::shared_ptr<AudioBase> AudioEngine::get_data(AudioKey key) {
     return get_audio_data(key);
 }
 
@@ -307,6 +324,7 @@ AudioKey AudioEngine::get_key(int channel) {
 #else
         return -1;
 #endif
+    std::lock_guard<std::mutex> lock(channels_[channel].setup_mutex);
     return channels_[channel].audio_key;
 }
 
@@ -332,13 +350,14 @@ int AudioEngine::get_channel_time_ms(int channel) {
 }
 
 int AudioEngine::get_duration_ms(AudioKey key) {
-    AudioBase* data = get_audio_data(key);
+    std::shared_ptr<AudioBase> data = get_audio_data(key);
     return data ? data->get_duration_ms() : 0;
 }
 
 int AudioEngine::get_channel_duration_ms(int channel) {
     if (channel < 0 || channel >= MAX_CHANNELS) return 0;
     AudioChannel& ch = channels_[channel];
+    std::lock_guard<std::mutex> lock(ch.setup_mutex);
     AudioBase* data = ch.get_active_data();
     return data ? data->get_duration_ms() : 0;
 }
@@ -372,6 +391,7 @@ void AudioEngine::Free() {
     }
 
     for (auto& channel : channels_) {
+        std::lock_guard<std::mutex> lock(channel.setup_mutex);
         channel.clear();
     }
 
@@ -784,6 +804,11 @@ void AudioEngine::command_processor() {
             channels_[i].pre_effects.reclaim();
         }
         global_effects_.reclaim();
+
+        // 资源淘汰单点执行：消费到期标志（update 线程投递），无到期零成本
+        if (data_manager_) {
+            data_manager_->poll_eviction();
+        }
     }
 
     LL_MOE_CORE_INFO("AudioEngine: 命令处理线程正在退出");
@@ -805,18 +830,26 @@ void AudioEngine::process_command(const Command& cmd) {
         else {
             Play_ex(cmd.key, cmd.channel, cmd.loop_count);
         }
+        // 缓存清理计数：每 CLEANUP_INTERVAL 个 PLAY 命令在命令线程触发
+        if (++operations_count_ >= CLEANUP_INTERVAL) {
+            operations_count_.store(0);
+            cleanup_audio_cache();
+        }
         break;
 
     case CommandType::STOP: {
         int ch = find_channel_by_key(cmd.key);
         if (ch != -1) {
-            // 关闭流式数据
-            if (channels_[ch].stream_data) {
-                channels_[ch].stream_data->close();
+            {
+                std::lock_guard<std::mutex> lock(channels_[ch].setup_mutex);
+                // 关闭流式数据
+                if (channels_[ch].stream_data) {
+                    channels_[ch].stream_data->close();
+                }
+                channels_[ch].state.store(MOE_AudioState::Stoped);
+                channels_[ch].is_active.store(false);
+                channels_[ch].shared_audio_data.reset();
             }
-            channels_[ch].state.store(MOE_AudioState::Stoped);
-            channels_[ch].is_active.store(false);
-            channels_[ch].shared_audio_data = nullptr;
             channels_[ch].read_position.store(0);
             channels_[ch].samples_played.store(0);
             channels_[ch].current_loop.store(0);
@@ -965,9 +998,10 @@ void AudioEngine::handle_stream_data(AudioChannel* channel,
                 continue;
             }
             else {
+                // Completed 通道保留数据引用（协同所有权），由通道复用/停止/清理释放；
+                // 音频线程不写字段——本行起只触碰原子量与队列
                 channel->state.store(MOE_AudioState::Completed);
                 channel->is_active.store(false);
-                channel->shared_audio_data = nullptr;
                 execute_pending_callbacks(
                     static_cast<int>(channel - channels_.data()));
                 break;
@@ -1003,7 +1037,6 @@ void AudioEngine::handle_stream_data(AudioChannel* channel,
                 else {
                     channel->state.store(MOE_AudioState::Completed);
                     channel->is_active.store(false);
-                    channel->shared_audio_data = nullptr;
                     execute_pending_callbacks(
                         static_cast<int>(channel - channels_.data()));
                     break;
@@ -1104,14 +1137,8 @@ void AudioEngine::handle_stream_data(AudioChannel* channel,
         channel->fade_out_done.store(false);
         channel->state.store(MOE_AudioState::Stoped);
         channel->is_active.store(false);
-        channel->shared_audio_data = nullptr;
-        // 清除 audio_key，避免 find_channel_by_key 匹配到已停止的通道
-        channel->audio_key =
-#if USE_STRING_AUDIO_KEY
-            AudioKey{};
-#else
-            -1;
-#endif
+        // 保留数据引用与 audio_key（与 STOP 通道行为一致）；
+        // 音频线程不写数据字段——本行起只触碰原子量与队列
         execute_pending_callbacks(channel_id);
         // 注：此处不做任何设备操作——音频回调线程禁止触碰设备状态
         // （优先级反转入口），设备停表由命令线程的周期 refresh 收敛
@@ -1239,60 +1266,66 @@ void AudioEngine::execute_pending_callbacks(int channel_id) {
 
 // 音频数据管理
 
-AudioBase* AudioEngine::get_audio_data(AudioKey key) {
-    std::lock_guard<std::mutex> lock(cache_mutex_);
-
-    auto it = audio_cache_.find(key);
-    if (it != audio_cache_.end()) {
-        // 缓存命中也 flush，确保 pending 回调能到达 AudioBase
-        if (data_manager_) {
-            data_manager_->flush_callbacks(key, it->second);
-        }
-        return it->second;
-    }
-
-    if (data_manager_) {
-        AudioBase* data = data_manager_->get_audio_data(key);
-        if (data && data->is_valid()) {
-            audio_cache_[key] = data;
-            return data;
+std::shared_ptr<AudioBase> AudioEngine::get_audio_data(AudioKey key) {
+    {   // ① 锁内查缓存（短持）；命中也 flush，确保 pending 回调能到达 AudioBase
+        std::lock_guard<std::mutex> lock(cache_mutex_);
+        auto it = audio_cache_.find(key);
+        if (it != audio_cache_.end()) {
+            if (data_manager_) {
+                data_manager_->flush_callbacks(key, it->second.get());
+            }
+            return it->second;
         }
     }
 
-    return nullptr;
+    if (!data_manager_) return nullptr;
+
+    // ② 锁外懒加载：锁序只剩 map→cache 单向。
+    //    mgr 在 map 锁内幂等——并发双 miss 后者命中前者刚建的对象，返回同一实例
+    std::shared_ptr<AudioBase> data = data_manager_->get_audio_data(key);
+    if (!data || !data->is_valid()) return nullptr;
+
+    {   // ③ 锁内写缓存；并发同值覆盖无害（同一对象）
+        std::lock_guard<std::mutex> lock(cache_mutex_);
+        audio_cache_[key] = data;
+    }
+    return data;
 }
 
 void AudioEngine::cleanup_audio_cache() {
-    std::lock_guard<std::mutex> lock(cache_mutex_);
+    std::vector<std::shared_ptr<AudioBase>> evicted;
 
-    for (auto it = audio_cache_.begin(); it != audio_cache_.end();) {
-        bool in_use = false;
-        for (int i = 0; i < MAX_CHANNELS; ++i) {
-            if (channels_[i].shared_audio_data == it->second &&
-                channels_[i].is_active.load()) {
-                in_use = true;
-                break;
+    {
+        std::lock_guard<std::mutex> lock(cache_mutex_);
+
+        for (auto it = audio_cache_.begin(); it != audio_cache_.end();) {
+            bool in_use = false;
+            for (int i = 0; i < MAX_CHANNELS; ++i) {
+                std::lock_guard<std::mutex> ch_lock(channels_[i].setup_mutex);
+                if (channels_[i].shared_audio_data == it->second &&
+                    channels_[i].is_active.load()) {
+                    in_use = true;
+                    break;
+                }
+            }
+            if (!in_use) {
+                evicted.push_back(std::move(it->second));
+                it = audio_cache_.erase(it);
+            }
+            else {
+                ++it;
             }
         }
-        if (!in_use) {
-            it = audio_cache_.erase(it);
-        }
-        else {
-            ++it;
-        }
     }
+    // 出锁析构：命令线程、无锁持有；末引用若仍被通道持有则对象存活（协同所有权）
+    evicted.clear();
 }
 
 void AudioEngine::on_resource_evicting(AudioKey key) {
+    // 淘汰方不触碰通道字段：通道持有的共享引用由通道自身生命周期释放
+    // （复用/停止/清理），对象存活由协同所有权保证
     std::lock_guard<std::mutex> lock(cache_mutex_);
     audio_cache_.erase(key);
-
-    // 清理所有不活跃通道上的残留指针
-    for (int i = 0; i < MAX_CHANNELS; ++i) {
-        if (channels_[i].audio_key == key && !channels_[i].is_active.load()) {
-            channels_[i].shared_audio_data = nullptr;
-        }
-    }
 }
 
 int AudioEngine::find_free_channel() {
@@ -1305,7 +1338,9 @@ int AudioEngine::find_free_channel() {
 }
 
 int AudioEngine::find_channel_by_key(AudioKey key) {
+    // 逐通道短锁读取 audio_key；返回时锁已释放
     for (int i = 0; i < MAX_CHANNELS; ++i) {
+        std::lock_guard<std::mutex> lock(channels_[i].setup_mutex);
         if (channels_[i].audio_key == key) {
             return i;
         }

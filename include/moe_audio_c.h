@@ -15,7 +15,9 @@
  * 3. 同步执行组：通道走带（play_on_channel/stop_channel/...）、音效、
  *    回调注册、postmix、全部查询——在调用者线程立即生效。
  * 4. 查询（is_playing/get_state/get_time_ms 等）同步返回引擎原子状态。
- * 5. moe_audio_update：仅允许固定单线程调用（驱动资源淘汰计时器）。
+ * 5. moe_audio_update：仅允许固定单线程周期调用（驱动资源淘汰计时器）。
+ *    生命周期操作（init/free/suspend/resume）进行中时跳拍返回 OK；
+ *    计时器到期后由库内部命令线程执行淘汰（延迟 ≤10ms）。
  * 6. 同步回调（add_sync_callback 注册的 fn）在 SDL 音频回调线程触发：
  *    实现内禁止阻塞、加锁、磁盘/网络 IO 与一切设备级/生命周期函数
  *    （后者会返回 MOE_AUDIO_ERR_WRONG_THREAD）。重活必须转交宿主线程。
@@ -113,7 +115,8 @@ MOE_AUDIO_API moe_audio_result moe_audio_init(const char* manifest_path,
 MOE_AUDIO_API moe_audio_result moe_audio_free(void);
 
 /** 驱动资源淘汰计时器。必须由固定单线程周期调用（如每秒 1000），
- *  无资源淘汰需求可不调。 */
+ *  无资源淘汰需求可不调。跳拍语义：生命周期操作进行中时本拍被跳过并
+ *  返回 OK（不阻塞调用线程）；计时器到期后由库内部命令线程执行淘汰。 */
 MOE_AUDIO_API moe_audio_result moe_audio_update(int64_t delta_ms);
 
 /** 系统级挂起：暂停音频设备，全部通道状态原样保留、时间冻结；

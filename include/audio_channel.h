@@ -15,15 +15,28 @@
 //
 // 对应独立的声音播放槽位，引擎统一管理内部 SDL_AudioStream 生命周期。
 // 支持两类音频数据源：
-// 1. 共享PCM数据：多通道可同时读取，通道仅持有指针，不管理资源；
+// 1. 共享PCM数据：多通道可同时读取，通道以 shared_ptr 协同持有，
+//    释放仅减引用——对象存活由最后的持有者保证；
 // 2. 独占流式数据：每次播放创建独立实例，通道拥有对象所有权。
 // 集成播放状态、音量、循环、同步回调、单通道音效链、淡出标记等能力。
+//
+// 字段同步规则：
+//   audio_key / shared_audio_data / stream_data 三个数据字段的一切非音频线程
+//   读写必须在 setup_mutex 下进行（命令线程与同步通道 API 的写者串行化）；
+//   音频回调线程禁止获取 setup_mutex，其对上述字段的读取依赖状态协议
+//   （仅在 state==Playing 时解引用，字段先于状态写入）。
+//   原子量字段（state/is_active/volume/位置/循环）不受 setup_mutex 约束。
+//   全库锁层级：map_mutex_ → cache_mutex_ → setup_mutex → {queue_mutex, 设备锁}。
 // ========================================================================
 struct AudioChannel {
     AudioKey audio_key;                                 // 音频资源唯一标识
 
-    AudioBase* shared_audio_data = nullptr;             // 共享PCM音频数据，不持有所有权
-    std::unique_ptr<StreamAudioData> stream_data;       // 独占流式音频数据，持有所有权
+    std::shared_ptr<AudioBase> shared_audio_data;       // 共享PCM音频数据（协同所有权）
+    std::unique_ptr<StreamAudioData> stream_data;      // 独占流式音频数据，持有所有权
+
+    // 数据字段（audio_key/shared_audio_data/stream_data）的写者串行化锁：
+    // 持有者为命令线程与同步通道 API 调用线程；音频回调线程永不获取
+    std::mutex setup_mutex;
 
     SDL_AudioStream* stream = nullptr;                  // SDL原生音频流，由引擎统一管理
     bool stream_bound = false;                          // 标记音频流是否已绑定音频设备
@@ -46,6 +59,7 @@ struct AudioChannel {
 
     /**
      * @brief 检查当前通道是否具备有效音频数据源
+     *        【音频线程仅在 state==Playing 协议下读取】
      * @return 存在有效数据返回 true，否则返回 false
      */
     bool is_valid() const {
@@ -59,17 +73,20 @@ struct AudioChannel {
     }
 
     /**
-     * @brief 获取当前正在使用的音频数据源基类指针
+     * @brief 获取当前正在使用的音频数据源基类裸指针
+     *        仅解引用、不增引用计数——音频回调线程零引用计数操作
+     *        【音频线程仅在 state==Playing 协议下读取】
      * @return 活跃音频数据对象指针
      */
     AudioBase* get_active_data() const {
         if (stream_data) return stream_data.get();
-        return shared_audio_data;
+        return shared_audio_data.get();
     }
 
     /**
      * @brief 清空通道所有状态与资源，停止播放时调用
      * 重置标识、清空回调队列、复位音效链与播放参数
+     * 【调用方必须已持有 setup_mutex（数据字段写）】
      */
     void clear() {
 #if USE_STRING_AUDIO_KEY
@@ -77,7 +94,7 @@ struct AudioChannel {
 #else
         audio_key = -1;
 #endif
-        shared_audio_data = nullptr;
+        shared_audio_data.reset();
         stream_data.reset();
         state.store(MOE_AudioState::Stoped);
         is_active.store(false);

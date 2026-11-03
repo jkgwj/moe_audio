@@ -243,9 +243,14 @@ void EffectChain::process(float* buffer, int frames,
 }
 
 void EffectChain::reset() {
-    // Play_ex 在通道解绑后调用：无并发遍历；不触碰链结构，仅复位音效状态
+    // Play_ex 在通道解绑后调用：无并发遍历；不触碰链结构，仅复位音效状态。
+    // 跳过已完成（done）的音效：已完成的效果应交给 compact 移除（消费），
+    // 而非重新武装——否则淡出/淡入类一次性效果会在下次播放被复位后二次
+    // 触发（例：FadeOutEffect 重新淡出并再次停止通道）
     for (size_t i = 0; i < live_count_; ++i) {
-        live_[i]->reset();
+        if (!live_[i]->is_done()) {
+            live_[i]->reset();
+        }
     }
 }
 

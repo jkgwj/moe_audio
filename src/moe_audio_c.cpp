@@ -140,15 +140,36 @@ moe_audio_result moe_audio_free(void) {
         return MOE_AUDIO_OK;  // 幂等
     }
 
-    MoeAudio::Free();
+    // 提前翻转：拆除期间其余 C 函数立即干净拒绝（而非竞争半拆引擎）。
+    // 结构安全前提：C++ 层从不回调 C API（g_initialized 对 C++ 物理不可见），
+    // free 全路径仅调用 C++ 方法与 SDL/日志库
     g_initialized.store(false);
+
+    MoeAudio::Free();
     return MOE_AUDIO_OK;
 }
 
 moe_audio_result moe_audio_update(int64_t delta_ms) {
-    AudioDataManager* mgr = mgr_or_error();
-    if (!mgr) return MOE_AUDIO_ERR_NOT_INITIALIZED;
-    mgr->update(static_cast<long long>(delta_ms));
+    moe_audio_result gate = reject_audio_thread();
+    if (gate != MOE_AUDIO_OK) return gate;
+
+    if (!g_initialized.load()) {
+        set_error("引擎未初始化");
+        return MOE_AUDIO_ERR_NOT_INITIALIZED;
+    }
+
+    // try_lock 跳拍：init/free/suspend/resume 进行中时放弃本拍并返回 OK，
+    // 宿主持任意线程周期调用也不会阻塞（free 的拆除可长达几十毫秒）。
+    // 拿到锁后 double-check：free 可能在 try_lock 之前已完整执行并翻转变量
+    if (!g_lifecycle_mutex.try_lock()) {
+        return MOE_AUDIO_OK;
+    }
+
+    AudioDataManager* mgr = MoeAudio::GetManager();
+    if (g_initialized.load() && mgr) {
+        mgr->update(static_cast<long long>(delta_ms));
+    }
+    g_lifecycle_mutex.unlock();
     return MOE_AUDIO_OK;
 }
 

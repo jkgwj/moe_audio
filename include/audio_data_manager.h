@@ -7,6 +7,8 @@
 #include "moe_audio_resource.h"
 #include <unordered_map>
 #include <mutex>
+#include <atomic>
+#include <memory>
 #include <string>
 
 // 暂时禁用 DLL 导入导出，exe 直接编译不需要
@@ -90,9 +92,10 @@ public:
     /**
      * @brief 音频资源核心查找接口，按优先级多级检索并懒加载资源
      * @param key 音频资源唯一标识
-     * @return 音频数据基类指针，未找到/加载失败返回 nullptr
+     * @return 音频数据的共享所有权引用，未找到/加载失败返回空引用。
+     *         调用方持有期间对象保证存活；map 锁内幂等（并发查找返回同一对象）
      */
-    AudioBase* get_audio_data(AudioKey key);
+    std::shared_ptr<AudioBase> get_audio_data(AudioKey key);
 
     /**
      * @brief 为指定音频资源添加播放同步回调，播放时自动绑定至对应通道
@@ -129,10 +132,22 @@ public:
     size_t get_cache_count();
 
     /**
-     * @brief 驱动内部计时器与定时逻辑
+     * @brief 驱动内部淘汰计时器（仅允许固定单线程调用，与 Timer 契约一致）
      * @param delta 帧间隔时间，单位毫秒
      */
     void update(long long delta);
+
+    /**
+     * @brief 武装淘汰计时器：设定 60s 间隔与到期回调，并清除残留到期标志
+     *        模块 Init（含 Free 后再次 Init）时调用；构造函数亦调用
+     */
+    void arm_eviction_timer();
+
+    /**
+     * @brief 消费到期标志并执行淘汰；无到期则零成本返回
+     *        【仅音频引擎命令线程调用】—— 淘汰的单点执行者
+     */
+    void poll_eviction();
 
     /**
      * @brief 获取内部计时器指针，供外部定时管理器统一注册驱动
@@ -230,6 +245,9 @@ private:
 
     /**
      * @brief 执行缓存淘汰策略，清理长时间未使用的非活跃资源
+     *        【仅命令线程调用（poll_eviction）】；锁内只做判活跃收集与表删除，
+     *        对象析构在锁外的命令线程发生；引擎缓存引用清理由锁外的
+     *        on_resource_evicting 完成（淘汰方不触碰通道字段）
      */
     void evict_inactive_resources();
 
@@ -246,12 +264,15 @@ private:
      */
     int count_active_resources();
 
-    std::unordered_map<AudioKey, AudioBase*> pinned_audio_map_;    // 常驻音频资源缓存表
+    // 资源对象由两级缓存以 shared_ptr 共享所有权；通道/引擎缓存为协同持有者，
+    // 任何一方释放仅减引用，对象存活由最后的持有者保证（淘汰不存在用后即毁）
+    std::unordered_map<AudioKey, std::shared_ptr<AudioBase>> pinned_audio_map_;  // 常驻音频资源缓存表
     std::unordered_map<AudioKey, AudioBase*> manual_audio_map_;    // 手动加载音频资源缓存表
-    std::unordered_map<AudioKey, AudioBase*> audio_map_;           // 普通音频资源缓存表
+    std::unordered_map<AudioKey, std::shared_ptr<AudioBase>> audio_map_;         // 普通音频资源缓存表
     std::unordered_map<AudioKey, AudioResourceEntry> registry_;    // 普通资源元数据注册表
     std::unordered_map<AudioKey, AudioResourceEntry> pinned_registry_; // 常驻资源元数据注册表
     std::mutex map_mutex_;                                         // 资源表访问互斥锁
+    std::atomic<bool> evict_due_{ false };                         // 淘汰到期标志（update 线程置位，命令线程消费）
 
     AudioEngine* engine_ = nullptr;                                // 关联的音频引擎实例
     std::string unpack_key_;                                       // 全局默认解包口令（传给 provider）

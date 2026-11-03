@@ -37,6 +37,8 @@ AudioEngine* MoeAudio::Init(std::string data_path, std::string unpack_key) {
     eng = AudioEngine::Instance();
     eng->set_data_manager(mgr);
     mgr->set_engine(eng);
+    // 重武装淘汰计时器：单例构造只武装一次，Free→再 Init 后不重设会永久哑火
+    mgr->arm_eviction_timer();
     return eng;
 }
 

@@ -197,9 +197,9 @@ public:
     /**
      * @brief 根据资源标识获取对应的音频数据对象
      * @param key 音频资源唯一标识
-     * @return 音频基类指针，未找到返回 nullptr
+     * @return 音频数据的共享所有权引用，未找到返回空引用
      */
-    AudioBase* get_data(AudioKey key);
+    std::shared_ptr<AudioBase> get_data(AudioKey key);
 
     /**
      * @brief 根据资源标识获取当前所在播放通道编号
@@ -555,14 +555,17 @@ private:
 
 
     /**
-     * @brief 根据资源标识获取音频数据对象
+     * @brief 根据资源标识获取音频数据对象（两段式查缓存）
+     *        锁序规则：① 锁内查缓存 → ② 放锁调 mgr 懒加载 → ③ 锁内写缓存。
+     *        永不在持 cache_mutex_ 时调用 mgr（全库锁层级 map→cache→setup）
      * @param key 音频资源唯一标识
-     * @return 音频基类指针，未找到返回 nullptr
+     * @return 音频数据的共享所有权引用，未找到返回空引用
      */
-    AudioBase* get_audio_data(AudioKey key);
+    std::shared_ptr<AudioBase> get_audio_data(AudioKey key);
 
     /**
-     * @brief 清理无效的音频数据缓存
+     * @brief 清理引擎缓存中不在使用的条目（每 CLEANUP_INTERVAL 个 PLAY 命令触发，
+     *        命令线程执行）；erase 条目的析构在锁外发生
      */
     void cleanup_audio_cache();
 
@@ -608,7 +611,7 @@ private:
 
     AudioDataManager* data_manager_ = nullptr;                 // 关联音频资源管理器
 
-    std::unordered_map<AudioKey, AudioBase*> audio_cache_;     // 音频数据本地缓存
+    std::unordered_map<AudioKey, std::shared_ptr<AudioBase>> audio_cache_;   // 音频数据本地缓存（协同所有权）
     std::mutex cache_mutex_;                                   // 缓存访问互斥锁
     std::atomic<int> operations_count_{ 0 };                   // 操作计数，用于缓存清理判断
 

@@ -7,6 +7,7 @@
 #include "serialization/audio_resource_manifest.h"
 #include <SDL3/SDL_audio.h>
 #include <cstdlib>
+#include <vector>
 
 // MOE_AudioFormat → SDL_AudioFormat
 static SDL_AudioFormat _to_sdl_format(MOE_AudioFormat format) {
@@ -19,11 +20,7 @@ static SDL_AudioFormat _to_sdl_format(MOE_AudioFormat format) {
 }
 
 AudioDataManager::AudioDataManager() {
-    // 设置1分钟过期计时器
-    eviction_timer_.set_wait_time(1 * 60 * 1000);
-    eviction_timer_.set_callback([this]() {
-        evict_inactive_resources();
-    });
+    arm_eviction_timer();
     LL_MOE_INFO("AudioDataManager: 初始化完成");
 }
 
@@ -43,7 +40,6 @@ void AudioDataManager::Free() {
     for (auto& pair : audio_map_) {
         if (pair.second) {
             pair.second->free();
-            delete pair.second;
         }
     }
     audio_map_.clear();
@@ -52,7 +48,6 @@ void AudioDataManager::Free() {
     for (auto& pair : pinned_audio_map_) {
         if (pair.second) {
             pair.second->free();
-            delete pair.second;
         }
     }
     pinned_audio_map_.clear();
@@ -60,6 +55,7 @@ void AudioDataManager::Free() {
     registry_.clear();
 
     eviction_timer_.Free();
+    evict_due_.store(false);
     engine_ = nullptr;
 
     LL_MOE_INFO("AudioDataManager: 已释放全部资源");
@@ -102,7 +98,7 @@ bool AudioDataManager::load_audio_ex(AudioKey key, const std::string& file_path,
         return false;
     }
 
-    audio_map_[key] = audio;
+    audio_map_[key].reset(audio);
 
     // 检查活跃资源上限
     if (count_active_resources() > 13) {
@@ -159,7 +155,7 @@ void AudioDataManager::init() {
         AudioBase* audio = create_audio_source(entry);
 
         if (audio && audio->is_valid()) {
-            pinned_audio_map_[pair.first] = audio;
+            pinned_audio_map_[pair.first].reset(audio);
             LL_MOE_INFO("AudioDataManager::init: 常驻资源加载成功 key={}", pair.first);
         } else {
             LL_MOE_ERROR("AudioDataManager::init: 常驻资源加载失败 key={}", pair.first);
@@ -202,9 +198,9 @@ bool AudioDataManager::load_audio_manifest(const std::string& json_path) {
 
 // 引擎核心接口
 
-AudioBase* AudioDataManager::get_audio_data(AudioKey key) {
+std::shared_ptr<AudioBase> AudioDataManager::get_audio_data(AudioKey key) {
     std::lock_guard<std::mutex> lock(map_mutex_);
-    AudioBase* result = nullptr;
+    std::shared_ptr<AudioBase> result;
 
     // 查常驻
     auto pinned_it = pinned_audio_map_.find(key);
@@ -226,8 +222,8 @@ AudioBase* AudioDataManager::get_audio_data(AudioKey key) {
             AudioBase* audio = create_audio_source(reg_it->second);
 
             if (audio && audio->is_valid()) {
-                audio_map_[key] = audio;
-                result = audio;
+                result.reset(audio);
+                audio_map_[key] = result;
                 LL_MOE_INFO("AudioDataManager::get_audio_data: 懒加载资源成功 key={}", key);
             } else {
                 LL_MOE_ERROR("AudioDataManager::get_audio_data: 懒加载资源失败 key={}", key);
@@ -238,7 +234,7 @@ AudioBase* AudioDataManager::get_audio_data(AudioKey key) {
 
     // 消费预添加回调队列中属于该 key 的回调
     if (result) {
-        flush_callbacks(key, result);
+        flush_callbacks(key, result.get());
     }
 
     return result;
@@ -268,7 +264,7 @@ void AudioDataManager::clear_sync_callbacks(AudioKey key) {
     }
 
     // 清理已挂到 AudioBase 上的回调
-    AudioBase* audio = get_audio_data(key);
+    std::shared_ptr<AudioBase> audio = get_audio_data(key);
     if (audio) {
         std::queue<_AudioSyncfunc> empty;
         std::swap(audio->info.sync_func_queue, empty);
@@ -307,6 +303,22 @@ size_t AudioDataManager::get_cache_count() {
 
 void AudioDataManager::update(long long delta) {
     eviction_timer_.updata(delta);
+}
+
+void AudioDataManager::arm_eviction_timer() {
+    // 到期只投递意图：实际淘汰由命令线程 poll_eviction 单点执行，
+    // update 线程因此不触碰任何缓存锁与引擎对象
+    eviction_timer_.set_wait_time(1 * 60 * 1000);
+    eviction_timer_.set_callback([this]() {
+        evict_due_.store(true);
+    });
+    evict_due_.store(false);
+}
+
+void AudioDataManager::poll_eviction() {
+    if (evict_due_.exchange(false)) {
+        evict_inactive_resources();
+    }
 }
 
 Timer* AudioDataManager::get_timer() {
@@ -453,23 +465,36 @@ void AudioDataManager::unpin_audio(AudioKey key) {
 // 过期策略
 
 void AudioDataManager::evict_inactive_resources() {
-    std::lock_guard<std::mutex> lock(map_mutex_);
+    // ① 锁内：判活跃、收集非活跃条目的共享引用、从表删除（锁内零 free/delete）
+    std::vector<std::shared_ptr<AudioBase>> evicted;
+    std::vector<AudioKey> evicted_keys;
+    {
+        std::lock_guard<std::mutex> lock(map_mutex_);
 
-    for (auto it = audio_map_.begin(); it != audio_map_.end();) {
-        if (!is_key_active(it->first)) {
-            LL_MOE_INFO("AudioDataManager::evict_inactive_resources: 释放不活跃资源");
-            if (engine_) {
-                engine_->on_resource_evicting(it->first);
+        for (auto it = audio_map_.begin(); it != audio_map_.end();) {
+            if (!is_key_active(it->first)) {
+                LL_MOE_INFO("AudioDataManager::evict_inactive_resources: 释放不活跃资源 key={}",
+                            it->first);
+                evicted.push_back(std::move(it->second));
+                evicted_keys.push_back(it->first);
+                it = audio_map_.erase(it);
+            } else {
+                ++it;
             }
-            if (it->second) {
-                it->second->free();
-                delete it->second;
-            }
-            it = audio_map_.erase(it);
-        } else {
-            ++it;
         }
     }
+
+    // ② 出锁：逐 key 清引擎缓存条目（淘汰方不触碰通道字段——
+    //    通道持有的共享引用由通道自身生命周期释放）
+    if (engine_) {
+        for (const auto& key : evicted_keys) {
+            engine_->on_resource_evicting(key);
+        }
+    }
+
+    // ③ 出锁析构：末引用若仍被通道/调用方持有则对象存活（共享所有权语义），
+    //    否则在此（命令线程、无锁持有）析构
+    evicted.clear();
 }
 
 bool AudioDataManager::is_key_active(AudioKey key) {
