@@ -1,4 +1,5 @@
 #include "audio_data/packaged_stream_audio.h"
+#include "audio_config.h"
 #include "LL_MOE_LOG.h"
 #include <chrono>
 
@@ -93,7 +94,7 @@ void PackagedStreamAudioData::close() {
         // debug 看门狗上报：音频线程 read_bytes 超过 1ms 即违反实时契约
         // （诊断信息，非故障——见 close 处的延迟上报说明）
         uint64_t worst_ms = worst_read_ns_ / 1000000;
-        if (worst_ms > 1) {
+        if (worst_ms > MoeAudioCfg::READ_WATCHDOG_MS) {
             LL_MOE_CORE_WARN(
                 "PackagedStreamAudioData: reader read_bytes 最长耗时 {}ms，"
                 "超过 1ms 实时预算，请检查格式 '{}' 的 reader 实现",

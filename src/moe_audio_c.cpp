@@ -44,7 +44,7 @@ bool valid_key(const char* key) {
 }
 
 bool valid_channel(int32_t ch) {
-    return ch >= 0 && ch < AUDIO_MAX_CHANNELS;
+    return ch >= 0 && ch < MoeAudioCfg::MAX_CHANNELS;
 }
 
 // 初始化守卫：失败时已写错误串，返回 nullptr

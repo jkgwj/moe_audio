@@ -148,7 +148,7 @@ void AudioEngine::Play_ex(AudioKey key, int channel, int loop_count) {
         ch.current_loop.store(0);
         ch.state.store(MOE_AudioState::Playing);
         ch.is_active.store(true);
-        // 轨道音量语义：Play 不重置音量，保持 set 后的值（默认 AUDIO_DEFAULT_VOLUME）
+        // 轨道音量语义：Play 不重置音量，保持 set 后的值（默认 MoeAudioCfg::DEFAULT_VOLUME）
     }
 
     update_stream_bindings();
@@ -601,9 +601,9 @@ bool AudioEngine::initialize_audio() {
 
     SDL_AudioSpec desired_spec;
     SDL_zero(desired_spec);
-    desired_spec.freq = AUDIO_DEFAULT_FREQUENCY;
-    desired_spec.format = AUDIO_DEFAULT_FORMAT;
-    desired_spec.channels = AUDIO_DEFAULT_CHANNELS;
+    desired_spec.freq = MoeAudioCfg::DEFAULT_FREQUENCY;
+    desired_spec.format = MoeAudioCfg::DEFAULT_FORMAT;
+    desired_spec.channels = MoeAudioCfg::DEFAULT_CHANNELS;
 
     audio_device_ = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,
         &desired_spec);
@@ -780,7 +780,7 @@ void AudioEngine::command_processor() {
 
         {
             std::unique_lock<std::mutex> lock(command_mutex_);
-            command_cv_.wait_for(lock, std::chrono::milliseconds(10),
+            command_cv_.wait_for(lock, std::chrono::milliseconds(MoeAudioCfg::COMMAND_TICK_MS),
                 [this]() { return !command_queue_.empty() || !is_running_.load(); });
 
             if (!command_queue_.empty()) {

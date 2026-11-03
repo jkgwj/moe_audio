@@ -1,5 +1,6 @@
 #pragma once
 #include "audio_effect.h"
+#include "audio_config.h"
 #include <array>
 #include <atomic>
 #include <memory>
@@ -93,10 +94,10 @@ public:
     bool is_enabled() const override;
 
 private:
-    static constexpr size_t MAX_LIVE   = 128;  // 链上同时存活上限
-    static constexpr size_t OP_RING    = 64;   // 操作环容量（单缓冲周期内的变更请求上限）
-    static constexpr size_t RETIRE_CAP = 128;  // 处置环容量 = MAX_LIVE（整链 CLEAR 的结构上限）
-    static constexpr size_t STASH_CAP  = 8;    // 音频线程满环暂存容量
+    static constexpr size_t MAX_LIVE   = MoeAudioCfg::FX_MAX_LIVE;   // 链上同时存活上限（值见 audio_config.h）
+    static constexpr size_t OP_RING    = MoeAudioCfg::FX_OP_RING;    // 操作环容量（单缓冲周期内的变更请求上限）
+    static constexpr size_t RETIRE_CAP = MoeAudioCfg::FX_RETIRE_CAP; // 处置环容量 = MAX_LIVE（整链 CLEAR 的结构上限）
+    static constexpr size_t STASH_CAP  = MoeAudioCfg::FX_STASH_CAP;  // 音频线程满环暂存容量
 
     struct Op {
         enum Type { ADD, CLEAR, COMPACT } type = ADD;

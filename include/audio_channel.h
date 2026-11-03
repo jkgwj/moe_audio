@@ -43,7 +43,7 @@ struct AudioChannel {
 
     std::atomic<MOE_AudioState> state{ MOE_AudioState::Stoped }; // 当前播放状态
     std::atomic<bool> is_active{ false };               // 通道是否处于激活播放状态
-    std::atomic<float> volume{ AUDIO_DEFAULT_VOLUME }; // 轨道音量（跨播放/停止保留）
+    std::atomic<float> volume{ MoeAudioCfg::DEFAULT_VOLUME }; // 轨道音量（跨播放/停止保留）
     std::atomic<uint64_t> read_position{ 0 };            // 当前读取帧位置
     std::atomic<uint64_t> samples_played{ 0 };          // 已播放采样总数
     std::atomic<int> loop_count{ 1 };                   // 总循环次数
@@ -98,7 +98,7 @@ struct AudioChannel {
         stream_data.reset();
         state.store(MOE_AudioState::Stoped);
         is_active.store(false);
-        volume.store(AUDIO_DEFAULT_VOLUME);  // clear 为全量复位：音量回默认（Play/Stop 不复位）
+        volume.store(MoeAudioCfg::DEFAULT_VOLUME);  // clear 为全量复位：音量回默认（Play/Stop 不复位）
         read_position.store(0);
         samples_played.store(0);
         loop_count.store(1);

@@ -101,7 +101,7 @@ bool AudioDataManager::load_audio_ex(AudioKey key, const std::string& file_path,
     audio_map_[key].reset(audio);
 
     // 检查活跃资源上限
-    if (count_active_resources() > 13) {
+    if (count_active_resources() > MoeAudioCfg::MAX_ACTIVE_RESOURCES) {
         LL_MOE_WARN("AudioDataManager::load_audio_ex: 活跃资源超过13，触发清理");
         evict_inactive_resources();
         eviction_timer_.restrat();
@@ -308,7 +308,7 @@ void AudioDataManager::update(long long delta) {
 void AudioDataManager::arm_eviction_timer() {
     // 到期只投递意图：实际淘汰由命令线程 poll_eviction 单点执行，
     // update 线程因此不触碰任何缓存锁与引擎对象
-    eviction_timer_.set_wait_time(1 * 60 * 1000);
+    eviction_timer_.set_wait_time(MoeAudioCfg::EVICTION_INTERVAL_MS);
     eviction_timer_.set_callback([this]() {
         evict_due_.store(true);
     });

@@ -342,7 +342,7 @@ public:
      * @param duration_ms 淡出过渡时长，单位毫秒，默认 500ms
      * @return 淡出音效已提交返回 true；音效操作队列满（背压超时）返回 false
      */
-    bool fade_out(AudioKey key, int duration_ms = 500);
+    bool fade_out(AudioKey key, int duration_ms = MoeAudioCfg::DEFAULT_FADE_MS);
 
     /**
      * @brief 指定通道执行音频淡出，完成后自动停止通道
@@ -350,7 +350,7 @@ public:
      * @param duration_ms 淡出过渡时长，单位毫秒，默认 500ms
      * @return 淡出音效已提交返回 true；音效操作队列满（背压超时）返回 false
      */
-    bool fade_out_channel(int channel, int duration_ms = 500);
+    bool fade_out_channel(int channel, int duration_ms = MoeAudioCfg::DEFAULT_FADE_MS);
 
     /**
      * @brief 添加全局混音后音效（所有通道混音完成后统一处理）
@@ -589,9 +589,9 @@ private:
     void ensure_temp_buffer_size(uint64_t size);
 
 
-    static constexpr int MAX_CHANNELS = 32;    // 最大并发播放通道数
-    static constexpr size_t MAX_COMMAND_QUEUE_SIZE = 100;   // 命令队列最大容纳数量
-    static constexpr int CLEANUP_INTERVAL = 100;   // 缓存清理时间间隔(帧)
+    static constexpr int MAX_CHANNELS = MoeAudioCfg::MAX_CHANNELS;    // 最大并发播放通道数（值见 audio_config.h）
+    static constexpr size_t MAX_COMMAND_QUEUE_SIZE = MoeAudioCfg::MAX_COMMAND_QUEUE_SIZE;   // 命令队列最大容纳数量
+    static constexpr int CLEANUP_INTERVAL = MoeAudioCfg::CLEANUP_INTERVAL;   // 缓存清理时间间隔(帧)
 
 
     std::array<AudioChannel, MAX_CHANNELS> channels_;          // 32路播放通道数组

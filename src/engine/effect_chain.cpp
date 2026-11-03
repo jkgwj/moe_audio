@@ -59,8 +59,8 @@ bool EffectChain::add_effect(std::shared_ptr<AudioEffect> fx,
     if (!from_audio_thread) {
         // 非音频线程：轻背压。操作环每缓冲周期必然排空，
         // 正常一两次重试即可入队
-        for (int i = 0; i < 50; ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        for (int i = 0; i < MoeAudioCfg::FX_BACKPRESSURE_RETRIES; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(MoeAudioCfg::FX_BACKPRESSURE_MS));
             if (enqueue(op)) return true;
         }
         return false;
@@ -87,8 +87,8 @@ void EffectChain::clear(bool from_audio_thread) {
     if (enqueue(op)) return;
 
     if (!from_audio_thread) {
-        for (int i = 0; i < 50; ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        for (int i = 0; i < MoeAudioCfg::FX_BACKPRESSURE_RETRIES; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(MoeAudioCfg::FX_BACKPRESSURE_MS));
             if (enqueue(op)) return;
         }
     }
@@ -102,8 +102,8 @@ void EffectChain::compact(bool from_audio_thread) {
     if (enqueue(op)) return;
 
     if (!from_audio_thread) {
-        for (int i = 0; i < 50; ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        for (int i = 0; i < MoeAudioCfg::FX_BACKPRESSURE_RETRIES; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(MoeAudioCfg::FX_BACKPRESSURE_MS));
             if (enqueue(op)) return;
         }
     }
