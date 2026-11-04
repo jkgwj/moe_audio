@@ -1,5 +1,5 @@
 ﻿#pragma once
-#include "audio_base.h"
+#include "audio_data/stream_cursor.h"
 #include <atomic>
 #include <memory>
 
@@ -11,7 +11,7 @@
 // 创建独立实例，每个实例拥有专属读写位置与状态。
 // 接口约定：read_frames 会忽略 start_frame 参数，始终从当前流位置顺序读取。
 // ========================================================================
-class StreamAudioData : public AudioBase {
+class StreamAudioData : public IStreamCursor {
 public:
     /**
      * @brief 虚析构函数，保证派生类资源正常释放
@@ -51,6 +51,17 @@ public:
      */
     uint64_t read_frames(void* buffer, uint64_t frame_count,
         uint64_t start_frame = 0) override = 0;
+
+    // ── IStreamCursor 三件套：委托现有顺序读 / seek / 位置 ──
+    uint64_t read_next(void* buffer, uint64_t frame_count) override {
+        return read_frames(buffer, frame_count, 0);  // 流式忽略 start_frame，等价顺序读
+    }
+    bool seek(uint64_t frame) override {
+        return seek_frame(frame) == 0;
+    }
+    uint64_t position() const override {
+        return current_frame_.load();
+    }
 
     /**
      * @brief 获取当前流的读取帧位置

@@ -344,6 +344,44 @@ moe_audio_result moe_audio_fade_out_channel(int32_t channel, int64_t duration_ms
     return MOE_AUDIO_OK;
 }
 
+moe_audio_result moe_audio_seek(const char* key, int64_t ms) {
+    AudioEngine* e = eng_or_error();
+    if (!e) return MOE_AUDIO_ERR_NOT_INITIALIZED;
+    if (!valid_key(key)) {
+        set_error("key 为空");
+        return MOE_AUDIO_ERR_INVALID_ARGUMENT;
+    }
+    moe_audio_result pre = check_key_registered(e, key);
+    if (pre != MOE_AUDIO_OK) return pre;
+
+    MOE_AudioState st = e->get_state(key);
+    if (st != MOE_AudioState::Playing && st != MOE_AudioState::Paused) {
+        set_error("键不在播放/暂停状态，无法 seek: %s", key);
+        return MOE_AUDIO_ERR_NOT_PLAYING;
+    }
+
+    e->seek(key, ms);
+    return MOE_AUDIO_OK;
+}
+
+moe_audio_result moe_audio_seek_channel(int32_t channel, int64_t ms) {
+    AudioEngine* e = eng_or_error();
+    if (!e) return MOE_AUDIO_ERR_NOT_INITIALIZED;
+    if (!valid_channel(channel)) {
+        set_error("通道越界: %d", channel);
+        return MOE_AUDIO_ERR_INVALID_ARGUMENT;
+    }
+
+    MOE_AudioState st = e->get_channel_state(channel);
+    if (st != MOE_AudioState::Playing && st != MOE_AudioState::Paused) {
+        set_error("通道不在播放/暂停状态，无法 seek: %d", channel);
+        return MOE_AUDIO_ERR_NOT_PLAYING;
+    }
+
+    e->seek_channel(channel, ms);
+    return MOE_AUDIO_OK;
+}
+
 // ── 参数与查询（key 维度）───────────────────────────────────────
 
 moe_audio_result moe_audio_set_volume(const char* key, float volume) {

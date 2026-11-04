@@ -3,7 +3,7 @@
 #include "audio_config.h"
 #include "audio_base.h"
 #include "effect_chain.h"
-#include "audio_data/stream_audio_data.h"
+#include "audio_data/stream_cursor.h"
 #include <SDL3/SDL_audio.h>
 #include <atomic>
 #include <queue>
@@ -14,27 +14,28 @@
 // AudioChannel — 音频播放通道
 //
 // 对应独立的声音播放槽位，引擎统一管理内部 SDL_AudioStream 生命周期。
-// 支持两类音频数据源：
-// 1. 共享PCM数据：多通道可同时读取，通道以 shared_ptr 协同持有，
-//    释放仅减引用——对象存活由最后的持有者保证；
-// 2. 独占流式数据：每次播放创建独立实例，通道拥有对象所有权。
+// 数据源统一为 IStreamCursor 游标（位置 + 顺序读 + seek）：
+// 1. 共享PCM：PcmCursor 包装 shared_ptr<PCMAudioData> + 帧索引，多通道共享资产；
+// 2. 独占流式：StreamAudioData clone（本身即游标），通道持有所有权。
 // 集成播放状态、音量、循环、同步回调、单通道音效链、淡出标记等能力。
 //
 // 字段同步规则：
-//   audio_key / shared_audio_data / stream_data 三个数据字段的一切非音频线程
-//   读写必须在 setup_mutex 下进行（命令线程与同步通道 API 的写者串行化）；
-//   音频回调线程禁止获取 setup_mutex，其对上述字段的读取依赖状态协议
-//   （仅在 state==Playing 时解引用，字段先于状态写入）。
-//   原子量字段（state/is_active/volume/位置/循环）不受 setup_mutex 约束。
+//   audio_key / cursor_ 两个数据字段的一切非音频线程读写必须在 setup_mutex 下
+//   进行（命令线程与同步通道 API 的写者串行化）；
+//   音频回调线程禁止获取 setup_mutex，其对 cursor_ 的读取依赖状态协议
+//   （仅在 state==Playing 时解引用，字段先于状态写入）——get_cursor() 返回裸指针，
+//   零引用计数，保音频线程硬约束。
+//   原子量字段（state/is_active/volume/read_position/循环）不受 setup_mutex 约束。
+//   read_position 是"发布快照"：音频线程每回调写 cursor->position()，跨线程只读。
 //   全库锁层级：map_mutex_ → cache_mutex_ → setup_mutex → {queue_mutex, 设备锁}。
 // ========================================================================
 struct AudioChannel {
     AudioKey audio_key;                                 // 音频资源唯一标识
 
-    std::shared_ptr<AudioBase> shared_audio_data;       // 共享PCM音频数据（协同所有权）
-    std::unique_ptr<StreamAudioData> stream_data;      // 独占流式音频数据，持有所有权
+    // 数据游标：统一 seek/read 语义，游标拥有唯一权威位置
+    std::shared_ptr<IStreamCursor> cursor_;
 
-    // 数据字段（audio_key/shared_audio_data/stream_data）的写者串行化锁：
+    // 数据字段（audio_key/cursor_）的写者串行化锁：
     // 持有者为命令线程与同步通道 API 调用线程；音频回调线程永不获取
     std::mutex setup_mutex;
 
@@ -63,24 +64,18 @@ struct AudioChannel {
      * @return 存在有效数据返回 true，否则返回 false
      */
     bool is_valid() const {
-        if (shared_audio_data) {
-            return shared_audio_data->is_valid();
-        }
-        if (stream_data) {
-            return stream_data->is_valid();
-        }
-        return false;
+        return cursor_ && cursor_->is_valid();
     }
 
     /**
-     * @brief 获取当前正在使用的音频数据源基类裸指针
-     *        仅解引用、不增引用计数——音频回调线程零引用计数操作
+     * @brief 获取当前数据游标裸指针
+     *        仅解引用、不增引用计数——音频回调线程零引用计数操作；
+     *        生命周期由 cursor_（shared_ptr 所有权）+ 状态协议保证
      *        【音频线程仅在 state==Playing 协议下读取】
-     * @return 活跃音频数据对象指针
+     * @return 数据游标指针
      */
-    AudioBase* get_active_data() const {
-        if (stream_data) return stream_data.get();
-        return shared_audio_data.get();
+    IStreamCursor* get_cursor() const {
+        return cursor_.get();
     }
 
     /**
@@ -94,8 +89,7 @@ struct AudioChannel {
 #else
         audio_key = -1;
 #endif
-        shared_audio_data.reset();
-        stream_data.reset();
+        cursor_.reset();
         state.store(MOE_AudioState::Stoped);
         is_active.store(false);
         volume.store(MoeAudioCfg::DEFAULT_VOLUME);  // clear 为全量复位：音量回默认（Play/Stop 不复位）

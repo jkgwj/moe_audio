@@ -2,6 +2,8 @@
 #include "audio_command.h"
 #include "LL_MOE_LOG.h"
 #include "audio_data_manager.h"
+#include "audio_data/pcm_cursor.h"
+#include "audio_data/stream_audio_data.h"
 #include "effects/fade_out_effect.h"
 #include <algorithm>
 #include <chrono>
@@ -74,14 +76,20 @@ void AudioEngine::Play_ex(AudioKey key, int channel, int loop_count) {
 
     AudioChannel& ch = channels_[channel];
 
-    // 锁外提前克隆/打开流数据（重 I/O 不持通道锁；失败时通道现状不受影响）
-    std::unique_ptr<StreamAudioData> new_stream;
+    // 锁外确定数据游标（重 I/O 不持通道锁；失败时通道现状不受影响）
+    // 流式：clone + open，clone 本身即游标；PCM：包成 PcmCursor（共享资产 + 帧索引）
+    std::shared_ptr<IStreamCursor> new_cursor;
     if (auto* stream_src = dynamic_cast<StreamAudioData*>(audio_data.get())) {
-        new_stream = stream_src->clone();
+        auto new_stream = stream_src->clone();
         if (!new_stream || !new_stream->open()) {
             LL_MOE_CORE_ERROR("AudioEngine::Play_ex: 打开流数据失败");
             return;
         }
+        new_cursor = std::move(new_stream);
+    }
+    else {
+        new_cursor = std::make_shared<PcmCursor>(
+            std::dynamic_pointer_cast<PCMAudioData>(audio_data));
     }
 
     // 通道冲突处理: 指定通道已有音频在播放/暂停
@@ -109,15 +117,8 @@ void AudioEngine::Play_ex(AudioKey key, int channel, int loop_count) {
 
         ch.audio_key = key;
 
-        // 流式数据: 每次 Play 创建新实例；PCM 数据: 共享缓存实例（协同所有权）
-        if (new_stream) {
-            ch.shared_audio_data.reset();
-            ch.stream_data = std::move(new_stream);
-        }
-        else {
-            ch.shared_audio_data = audio_data;
-            ch.stream_data.reset();
-        }
+        // 数据游标：流式 clone 或 PcmCursor（位置统一由游标持有）
+        ch.cursor_ = std::move(new_cursor);
 
         // 移动消耗同步回调队列 (从 AudioBase 取出，一次性消耗)
         std::queue<_AudioSyncfunc> new_sync_queue;
@@ -170,12 +171,9 @@ void AudioEngine::StopChannel(int channel) {
 
     {
         std::lock_guard<std::mutex> lock(ch.setup_mutex);
-        if (ch.stream_data) {
-            ch.stream_data->close();
-        }
         ch.state.store(MOE_AudioState::Stoped);
         ch.is_active.store(false);
-        ch.shared_audio_data.reset();
+        ch.cursor_.reset();
     }
     ch.read_position.store(0);
     ch.samples_played.store(0);
@@ -183,6 +181,19 @@ void AudioEngine::StopChannel(int channel) {
     execute_pending_callbacks(channel);
     update_stream_bindings();
     stop_audio_device_if_idle();
+}
+
+void AudioEngine::seek(AudioKey key, int64_t ms) {
+    Command cmd{ CommandType::SEEK, std::move(key), -1, 0, 0.0f, 0 };
+    cmd.seek_ms = ms;
+    submit_command(cmd);
+}
+
+void AudioEngine::seek_channel(int channel, int64_t ms) {
+    if (channel < 0 || channel >= MAX_CHANNELS) return;
+    Command cmd{ CommandType::SEEK, AudioKey{}, channel, 0, 0.0f, 0 };
+    cmd.seek_ms = ms;
+    submit_command(cmd);
 }
 
 void AudioEngine::Paused(AudioKey key) {
@@ -358,8 +369,8 @@ int AudioEngine::get_channel_duration_ms(int channel) {
     if (channel < 0 || channel >= MAX_CHANNELS) return 0;
     AudioChannel& ch = channels_[channel];
     std::lock_guard<std::mutex> lock(ch.setup_mutex);
-    AudioBase* data = ch.get_active_data();
-    return data ? data->get_duration_ms() : 0;
+    IStreamCursor* cursor = ch.get_cursor();
+    return cursor ? cursor->get_duration_ms() : 0;
 }
 
 bool AudioEngine::is_playing(AudioKey key) {
@@ -842,13 +853,9 @@ void AudioEngine::process_command(const Command& cmd) {
         if (ch != -1) {
             {
                 std::lock_guard<std::mutex> lock(channels_[ch].setup_mutex);
-                // 关闭流式数据
-                if (channels_[ch].stream_data) {
-                    channels_[ch].stream_data->close();
-                }
                 channels_[ch].state.store(MOE_AudioState::Stoped);
                 channels_[ch].is_active.store(false);
-                channels_[ch].shared_audio_data.reset();
+                channels_[ch].cursor_.reset();
             }
             channels_[ch].read_position.store(0);
             channels_[ch].samples_played.store(0);
@@ -889,6 +896,55 @@ void AudioEngine::process_command(const Command& cmd) {
         int ch = find_channel_by_key(cmd.key);
         if (ch != -1) {
             channels_[ch].loop_count.store(cmd.loop_count);
+        }
+        break;
+    }
+
+    case CommandType::SEEK: {
+        int ch = (cmd.channel == -1) ? find_channel_by_key(cmd.key) : cmd.channel;
+        if (ch == -1 || ch >= MAX_CHANNELS) break;
+        AudioChannel& channel = channels_[ch];
+
+        // 整段持 setup_mutex：串行化用户线程 play_on_channel/stop_channel 对 cursor_ 的写
+        std::lock_guard<std::mutex> lock(channel.setup_mutex);
+
+        MOE_AudioState prev = channel.state.load();
+        if (prev != MOE_AudioState::Playing && prev != MOE_AudioState::Paused) {
+            break;  // Stoped/Completed/Error：无进行中播放头，no-op
+        }
+
+        IStreamCursor* cursor = channel.get_cursor();
+        if (!cursor) break;
+
+        // 目标帧：ms→帧（源采样率），clamp 到 [0, total]
+        int64_t ms = cmd.seek_ms;
+        if (ms < 0) ms = 0;
+        uint64_t total = cursor->get_total_frames();
+        uint64_t target = cursor->ms_to_frames(static_cast<int>(ms));
+        if (target > total) target = total;
+
+        // 静默协议：先置 Paused 停下一回调，再 unbind 等 in-flight 回调返回。
+        // 真等待来自 SDL_UnbindAudioStreams 的设备锁（音频线程回调期持有）；
+        // SDL 源码自标 mutex nightmares，此等待属外部契约，升级 SDL 版本需复核。
+        channel.state.store(MOE_AudioState::Paused);
+        update_stream_bindings();
+
+        // 动游标 + 发布快照 + 取消一次性效果（淡入/淡出），保留持续效果
+        cursor->seek(target);
+        channel.read_position.store(target);
+        channel.pre_effects.remove_transients(IsAudioThread());
+
+        // 清定时同步回调（时间线跳走），留结束回调
+        {
+            std::lock_guard<std::mutex> qlock(channel.queue_mutex);
+            while (!channel.sync_queue.empty()) channel.sync_queue.pop();
+        }
+
+        // 恢复状态：Playing 继续播、Paused 保持；重新绑定 + 曾播放则确保设备运行
+        channel.state.store(prev);
+        update_stream_bindings();
+        if (prev == MOE_AudioState::Playing) {
+            ensure_audio_device_running();
         }
         break;
     }
@@ -943,22 +999,21 @@ void AudioEngine::handle_stream_data(AudioChannel* channel,
         return;
     }
 
-    AudioBase* audio_data = channel->get_active_data();
-    if (!audio_data || !audio_data->is_valid()) {
+    IStreamCursor* cursor = channel->get_cursor();
+    if (!cursor || !cursor->is_valid()) {
         channel->is_active.store(false);
         channel->state.store(MOE_AudioState::Error);
         return;
     }
 
-    int bytes_per_frame = audio_data->get_bytes_per_frame();
+    int bytes_per_frame = cursor->get_bytes_per_frame();
     if (bytes_per_frame <= 0) {
         channel->is_active.store(false);
         channel->state.store(MOE_AudioState::Error);
         return;
     }
 
-    uint64_t audio_total_frames = audio_data->get_total_frames();
-    uint64_t current_pos = channel->read_position.load();
+    uint64_t audio_total_frames = cursor->get_total_frames();
     int loop_count = channel->loop_count.load();
     int current_loop = channel->current_loop.load();
     int channels_out = device_spec_.channels;
@@ -981,6 +1036,7 @@ void AudioEngine::handle_stream_data(AudioChannel* channel,
     uint64_t output_offset = 0;
 
     while (frames_remaining > 0) {
+        uint64_t current_pos = cursor->position();  // 权威位置（游标由音频线程拥有）
         uint64_t frames_until_end = (audio_total_frames > 0)
             ? audio_total_frames - current_pos
             : frames_remaining;
@@ -991,10 +1047,9 @@ void AudioEngine::handle_stream_data(AudioChannel* channel,
         if (frames_to_read == 0 || frames_until_end == 0) {
             if (loop_count == -1 || current_loop < loop_count - 1) {
                 current_loop++;
-                current_pos = 0;
+                cursor->seek(0);
                 channel->current_loop.store(current_loop);
-                channel->read_position.store(current_pos);
-                audio_data->restart();
+                channel->read_position.store(0);
                 continue;
             }
             else {
@@ -1009,29 +1064,28 @@ void AudioEngine::handle_stream_data(AudioChannel* channel,
         }
 
         // 读取音频数据
-        uint64_t read_size = frames_to_read * audio_data->get_bytes_per_frame();
+        uint64_t read_size = frames_to_read * cursor->get_bytes_per_frame();
         if (temp_buffer_.size() < read_size + temp_size) {
             temp_buffer_.resize(read_size + temp_size);
             float_buffer = reinterpret_cast<float*>(temp_buffer_.data());
         }
 
         uint8_t* raw_buf = temp_buffer_.data() + temp_size;  // 使用缓冲末尾
-        uint64_t frames_read = audio_data->read_frames(raw_buf, frames_to_read, current_pos);
+        uint64_t frames_read = cursor->read_next(raw_buf, frames_to_read);
         if (frames_read == 0) {
             bool reached_end = false;
             if (audio_total_frames > 0) {
                 reached_end = (current_pos >= audio_total_frames);
-            } else if (auto* stream = dynamic_cast<StreamAudioData*>(audio_data)) {
+            } else if (auto* stream = dynamic_cast<StreamAudioData*>(cursor)) {
                 reached_end = stream->is_eof();
             }
 
             if (reached_end) {
                 if (loop_count == -1 || current_loop < loop_count - 1) {
                     current_loop++;
-                    current_pos = 0;
+                    cursor->seek(0);
                     channel->current_loop.store(current_loop);
-                    channel->read_position.store(current_pos);
-                    audio_data->restart();
+                    channel->read_position.store(0);
                     continue;
                 }
                 else {
@@ -1046,7 +1100,7 @@ void AudioEngine::handle_stream_data(AudioChannel* channel,
         }
 
         // 格式转换: 源格式 → F32，并混合到输出缓冲
-        SDL_AudioSpec src_spec = audio_data->get_audio_spec();
+        SDL_AudioSpec src_spec = cursor->get_audio_spec();
         int src_channels = src_spec.channels;
 
         switch (src_spec.format) {
@@ -1109,10 +1163,9 @@ void AudioEngine::handle_stream_data(AudioChannel* channel,
             break;
         }
 
-        // 更新位置
-        current_pos += frames_read;
+        // 更新位置：游标已由 read_next 推进；read_position 仅发布快照
         uint64_t new_samples = channel->samples_played.load() + frames_read;
-        channel->read_position.store(current_pos);
+        channel->read_position.store(cursor->position());
         channel->samples_played.store(new_samples);
 
         output_offset += frames_read * channels_out;
@@ -1302,10 +1355,12 @@ void AudioEngine::cleanup_audio_cache() {
             bool in_use = false;
             for (int i = 0; i < MAX_CHANNELS; ++i) {
                 std::lock_guard<std::mutex> ch_lock(channels_[i].setup_mutex);
-                if (channels_[i].shared_audio_data == it->second &&
-                    channels_[i].is_active.load()) {
-                    in_use = true;
-                    break;
+                if (auto* pc = dynamic_cast<PcmCursor*>(channels_[i].cursor_.get())) {
+                    if (pc->get_pcm().get() == it->second.get() &&
+                        channels_[i].is_active.load()) {
+                        in_use = true;
+                        break;
+                    }
                 }
             }
             if (!in_use) {

@@ -96,6 +96,22 @@ public:
     void StopChannel(int channel);
 
     /**
+     * @brief 跳转播放位置（key 维度，异步命令）
+     *        仅对 Playing/Paused 通道生效；Stoped/Completed/Error 为 no-op。
+     *        副作用：取消一次性效果（淡入/淡出）、清定时同步回调、保留结束回调。
+     * @param key 音频资源唯一标识
+     * @param ms 目标时间（毫秒），越界 clamp 到 [0, 总时长]
+     */
+    void seek(AudioKey key, int64_t ms);
+
+    /**
+     * @brief 跳转播放位置（通道维度，异步命令），语义同 seek
+     * @param channel 目标通道编号
+     * @param ms 目标时间（毫秒）
+     */
+    void seek_channel(int channel, int64_t ms);
+
+    /**
      * @brief 根据音频标识暂停对应播放通道
      * @param key 音频资源唯一标识
      */
@@ -429,7 +445,8 @@ private:
         STOP,        // 停止指令
         PAUSE,       // 暂停指令
         SET_VOLUME,  // 设置音量指令
-        SET_LOOP     // 设置循环次数指令
+        SET_LOOP,    // 设置循环次数指令
+        SEEK         // 跳转播放位置指令
     };
 
     /**
@@ -438,10 +455,11 @@ private:
     struct Command {
         CommandType type;        // 命令类型
         AudioKey key;            // 关联音频资源标识
-        int channel;             // 目标通道编号
+        int channel;             // 目标通道编号（-1 = 按 key 定位）
         int loop_count;          // 循环次数参数
         float volume;            // 音量参数
         int pause_action;        // PAUSE 命令的期望动作：-1=toggle(旧语义) 0=恢复 1=暂停
+        int64_t seek_ms = 0;     // SEEK 命令的目标时间（毫秒；ms→帧在命令线程按源采样率换算）
     };
 
 

@@ -63,6 +63,9 @@ public:
      */
     bool is_done() const { return done_; }
 
+    /** 一次性效果：有限时长、会自动完成，seek 时应被取消移除 */
+    bool is_transient() const override { return true; }
+
 private:
     int duration_ms_ = 500;        // 淡入总时长(毫秒)
     float start_volume_ = 0.0f;   // 淡入起始音量

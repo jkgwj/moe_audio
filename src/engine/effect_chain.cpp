@@ -110,6 +110,21 @@ void EffectChain::compact(bool from_audio_thread) {
     LL_MOE_CORE_ERROR("EffectChain::compact: 操作环满，整理操作未提交");
 }
 
+void EffectChain::remove_transients(bool from_audio_thread) {
+    Op op;
+    op.type = Op::REMOVE_TRANSIENT;
+
+    if (enqueue(op)) return;
+
+    if (!from_audio_thread) {
+        for (int i = 0; i < MoeAudioCfg::FX_BACKPRESSURE_RETRIES; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(MoeAudioCfg::FX_BACKPRESSURE_MS));
+            if (enqueue(op)) return;
+        }
+    }
+    LL_MOE_CORE_ERROR("EffectChain::remove_transients: 操作环满，移除一次性效果未提交");
+}
+
 // ═══════════════════════════════════════════════
 // 消费者路径（仅 SDL 音频设备线程）
 // ═══════════════════════════════════════════════
@@ -148,6 +163,14 @@ bool EffectChain::applicable(uint64_t pos) const {
         }
         return retire_free() >= done;
     }
+
+    case Op::REMOVE_TRANSIENT: {
+        size_t transient = 0;
+        for (size_t i = 0; i < live_count_; ++i) {
+            if (live_[i]->is_transient()) ++transient;
+        }
+        return retire_free() >= transient;
+    }
     }
     return true;
 }
@@ -175,6 +198,21 @@ void EffectChain::apply(Op& op) {
         size_t w = 0;
         for (size_t r = 0; r < live_count_; ++r) {
             if (live_[r]->is_done()) {
+                dispose(std::move(live_[r]));
+            }
+            else {
+                live_[w++] = std::move(live_[r]);
+            }
+        }
+        live_count_ = w;
+        break;
+    }
+
+    case Op::REMOVE_TRANSIENT: {
+        // 移除一次性效果（淡入/淡出），保留持续效果（混响/回声/滤波）
+        size_t w = 0;
+        for (size_t r = 0; r < live_count_; ++r) {
+            if (live_[r]->is_transient()) {
                 dispose(std::move(live_[r]));
             }
             else {

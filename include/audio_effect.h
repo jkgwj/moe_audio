@@ -40,6 +40,14 @@ public:
     virtual bool is_done() const { return false; }
 
     /**
+     * @brief 判断是否为一次性效果（有限时长、会自动完成）
+     * 淡入、淡出等过渡效果返回 true——seek 时应被取消移除；
+     * 混响、回声、滤波等持续效果返回 false——seek 时保留不动。
+     * @return 一次性效果返回 true，持续效果返回 false
+     */
+    virtual bool is_transient() const { return false; }
+
+    /**
      * @brief 开启或关闭音效
      * @param enabled true 启用音效，false 禁用（音频直接透传）
      */

@@ -24,3 +24,60 @@ target_compile_definitions(${TEST_NAME} PRIVATE
 set_target_properties(${TEST_NAME} PROPERTIES
     VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 )
+
+# ─── C API 冒烟测试（c_api_smoke.cpp，验证 moe_audio_c.h 门面）───
+
+set(C_SMOKE_NAME moe_audio_c_smoke)
+
+add_executable(${C_SMOKE_NAME}
+    c_api_smoke.cpp
+)
+
+target_link_libraries(${C_SMOKE_NAME} PRIVATE
+    moe_audio
+    moe_audio_includes
+    moe_audio_compile_options
+    SDL3::SDL3
+)
+
+set_target_properties(${C_SMOKE_NAME} PROPERTIES
+    VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+)
+
+# ─── 资源淘汰与写者串行化测试（test_eviction.cpp，C++）───
+
+set(EVICT_NAME moe_audio_eviction_test)
+
+add_executable(${EVICT_NAME}
+    test_eviction.cpp
+)
+
+target_link_libraries(${EVICT_NAME} PRIVATE
+    moe_audio
+    moe_audio_includes
+    moe_audio_compile_options
+    SDL3::SDL3
+)
+
+set_target_properties(${EVICT_NAME} PROPERTIES
+    VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+)
+
+# ─── 随机跳转播放测试（test_seek.cpp，C++）───
+
+set(SEEK_NAME moe_audio_seek_test)
+
+add_executable(${SEEK_NAME}
+    test_seek.cpp
+)
+
+target_link_libraries(${SEEK_NAME} PRIVATE
+    moe_audio
+    moe_audio_includes
+    moe_audio_compile_options
+    SDL3::SDL3
+)
+
+set_target_properties(${SEEK_NAME} PROPERTIES
+    VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+)

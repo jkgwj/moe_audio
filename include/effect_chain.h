@@ -61,6 +61,13 @@ public:
     void compact(bool from_audio_thread = false);
 
     /**
+     * @brief 移除链上全部一次性效果（is_transient() 为真，如淡入淡出）
+     *        持续效果（混响/回声/滤波）保留。任意线程提交，经操作环异步应用
+     * @param from_audio_thread 调用方是否为 SDL 音频设备线程（满环策略同 clear）
+     */
+    void remove_transients(bool from_audio_thread = false);
+
+    /**
      * @brief 排空操作环并按序应用，随后处理音频
      *        【仅 SDL 音频设备线程调用】每音频回调一次
      * @param buffer 浮点交织缓冲区，采样值范围 [-1.0, 1.0]，原地修改
@@ -100,7 +107,7 @@ private:
     static constexpr size_t STASH_CAP  = MoeAudioCfg::FX_STASH_CAP;  // 音频线程满环暂存容量
 
     struct Op {
-        enum Type { ADD, CLEAR, COMPACT } type = ADD;
+        enum Type { ADD, CLEAR, COMPACT, REMOVE_TRANSIENT } type = ADD;
         std::shared_ptr<AudioEffect> fx;        // 仅 ADD 携带
     };
 

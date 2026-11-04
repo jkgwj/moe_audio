@@ -152,6 +152,12 @@ MOE_AUDIO_API moe_audio_result moe_audio_resume(const char* key);
 MOE_AUDIO_API moe_audio_result moe_audio_fade_out(const char* key,
                                                   int64_t duration_ms);
 
+/** 跳转播放位置（key 维度，异步命令）。仅 Playing/Paused 生效，Stoped/Completed
+ *  为 no-op；副作用：取消一次性效果（淡入/淡出）、清定时同步回调、保留结束回调；
+ *  目标 ms 越界 clamp 到 [0, 总时长]。返回 OK 仅表示已入队，~10ms 内生效，
+ *  立即查询 get_position 可能仍为旧值。 */
+MOE_AUDIO_API moe_audio_result moe_audio_seek(const char* key, int64_t ms);
+
 /* ── 走带控制（通道维度；同步执行于调用者线程，混音主接口）────── */
 
 /** 在指定通道播放（占用中通道按引擎抢占语义处理）。通道范围 0..31。 */
@@ -168,6 +174,10 @@ MOE_AUDIO_API moe_audio_result moe_audio_clear_channel(int32_t channel);
 
 MOE_AUDIO_API moe_audio_result moe_audio_fade_out_channel(int32_t channel,
                                                            int64_t duration_ms);
+
+/** 跳转播放位置（通道维度，异步命令）。语义同 moe_audio_seek；
+ *  通道越界或非 Playing/Paused 返回 NOT_PLAYING。 */
+MOE_AUDIO_API moe_audio_result moe_audio_seek_channel(int32_t channel, int64_t ms);
 
 /* ── 参数与查询（key 维度；查询同步）──────────────────────────── */
 
