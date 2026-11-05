@@ -81,7 +81,7 @@ void AudioEngine::Play_ex(AudioKey key, int channel, int loop_count) {
     std::shared_ptr<IStreamCursor> new_cursor;
     if (auto* stream_src = dynamic_cast<StreamAudioData*>(audio_data.get())) {
         auto new_stream = stream_src->clone();
-        if (!new_stream || !new_stream->open()) {
+        if (!new_stream || !new_stream->open(device_spec_.freq)) {
             LL_MOE_CORE_ERROR("AudioEngine::Play_ex: 打开流数据失败");
             return;
         }
@@ -1335,7 +1335,7 @@ std::shared_ptr<AudioBase> AudioEngine::get_audio_data(AudioKey key) {
 
     // ② 锁外懒加载：锁序只剩 map→cache 单向。
     //    mgr 在 map 锁内幂等——并发双 miss 后者命中前者刚建的对象，返回同一实例
-    std::shared_ptr<AudioBase> data = data_manager_->get_audio_data(key);
+    std::shared_ptr<AudioBase> data = data_manager_->get_audio_data(key, device_spec_.freq);
     if (!data || !data->is_valid()) return nullptr;
 
     {   // ③ 锁内写缓存；并发同值覆盖无害（同一对象）

@@ -146,13 +146,13 @@ bool AudioDataManager::register_pinned_audio(AudioKey key, const std::string& fi
 
 // 初始化：加载所有常驻资源
 
-void AudioDataManager::init() {
+void AudioDataManager::init(int sample_rate) {
     std::lock_guard<std::mutex> lock(map_mutex_);
 
     for (const auto& pair : pinned_registry_) {
         const auto& entry = pair.second;
 
-        AudioBase* audio = create_audio_source(entry);
+        AudioBase* audio = create_audio_source(entry, sample_rate);
 
         if (audio && audio->is_valid()) {
             pinned_audio_map_[pair.first].reset(audio);
@@ -167,7 +167,8 @@ void AudioDataManager::init() {
                 pinned_audio_map_.size());
 }
 
-bool AudioDataManager::load_audio_manifest(const std::string& json_path) {
+bool AudioDataManager::load_audio_manifest(const std::string& json_path,
+                                           int sample_rate) {
     auto manifest = parse_audio_manifest(json_path);
     if (!manifest) {
         LL_MOE_ERROR("AudioDataManager::load_audio_manifest: 解析清单失败");
@@ -190,7 +191,7 @@ bool AudioDataManager::load_audio_manifest(const std::string& json_path) {
         }
     }
 
-    init();
+    init(sample_rate);
 
     LL_MOE_INFO("AudioDataManager::load_audio_manifest: 清单加载完成 '{}'", json_path);
     return true;
@@ -198,7 +199,8 @@ bool AudioDataManager::load_audio_manifest(const std::string& json_path) {
 
 // 引擎核心接口
 
-std::shared_ptr<AudioBase> AudioDataManager::get_audio_data(AudioKey key) {
+std::shared_ptr<AudioBase> AudioDataManager::get_audio_data(AudioKey key,
+                                                           int sample_rate) {
     std::lock_guard<std::mutex> lock(map_mutex_);
     std::shared_ptr<AudioBase> result;
 
@@ -219,7 +221,7 @@ std::shared_ptr<AudioBase> AudioDataManager::get_audio_data(AudioKey key) {
     if (!result) {
         auto reg_it = registry_.find(key);
         if (reg_it != registry_.end()) {
-            AudioBase* audio = create_audio_source(reg_it->second);
+            AudioBase* audio = create_audio_source(reg_it->second, sample_rate);
 
             if (audio && audio->is_valid()) {
                 result.reset(audio);
@@ -263,8 +265,19 @@ void AudioDataManager::clear_sync_callbacks(AudioKey key) {
         pending_sync_callbacks_ = std::move(new_queue);
     }
 
-    // 清理已挂到 AudioBase 上的回调
-    std::shared_ptr<AudioBase> audio = get_audio_data(key);
+    // 清理已挂到 AudioBase 上的回调。只查缓存、不触发懒加载——懒加载会
+    // 在未播放键上以原生率（rate=0）缓存 PCM，污染后续播放的重采样
+    std::shared_ptr<AudioBase> audio;
+    {
+        std::lock_guard<std::mutex> lock(map_mutex_);
+        auto pinned_it = pinned_audio_map_.find(key);
+        if (pinned_it != pinned_audio_map_.end()) {
+            audio = pinned_it->second;
+        } else {
+            auto cache_it = audio_map_.find(key);
+            if (cache_it != audio_map_.end()) audio = cache_it->second;
+        }
+    }
     if (audio) {
         std::queue<_AudioSyncfunc> empty;
         std::swap(audio->info.sync_func_queue, empty);
@@ -327,7 +340,8 @@ Timer* AudioDataManager::get_timer() {
 
 // 内部：按注册条目创建音频数据源
 
-AudioBase* AudioDataManager::create_audio_source(const AudioResourceEntry& entry) {
+AudioBase* AudioDataManager::create_audio_source(const AudioResourceEntry& entry,
+                                                 int sample_rate) {
     switch (entry.type) {
     case MOE_AudioType::FileStream:
         return new FileStreamAudio(entry.file_path);
@@ -347,7 +361,7 @@ AudioBase* AudioDataManager::create_audio_source(const AudioResourceEntry& entry
         const std::string credential =
             entry.pack_format.empty() ? std::string() : unpack_key_;
         return load_audio_impl(entry.file_path, entry.pack_format, credential,
-                               MOE_AudioFormat::F32);
+                               MOE_AudioFormat::F32, sample_rate);
     }
     }
 }
@@ -357,7 +371,8 @@ AudioBase* AudioDataManager::create_audio_source(const AudioResourceEntry& entry
 AudioBase* AudioDataManager::load_audio_impl(const std::string& file_path,
                                              const std::string& pack_format,
                                              const std::string& credential,
-                                             MOE_AudioFormat target_format) {
+                                             MOE_AudioFormat target_format,
+                                             int sample_rate) {
     unsigned char* pcm_data = nullptr;
     int pcm_size = 0;
     AudioDecodeInfo info;
@@ -407,7 +422,30 @@ AudioBase* AudioDataManager::load_audio_impl(const std::string& file_path,
     spec.channels = info.channels;
     spec.format = _to_sdl_format(target_format);
 
-    AudioBase* audio = load_audio_from_raw(AudioKey{}, pcm_data, pcm_size, spec);
+    // 采样率归一：源率 ≠ 目标率时用 SDL 一次性转换重采样到目标率
+    //（MOE_Decoder 已按源率解码，重采样只在我们这层做，不动自有库）
+    unsigned char* final_data = pcm_data;
+    int final_size = pcm_size;
+    SDL_AudioSpec final_spec = spec;
+    Uint8* converted = nullptr;
+    int converted_len = 0;
+    if (sample_rate != 0 && sample_rate != info.sample_rate) {
+        SDL_AudioSpec dst_spec = spec;
+        dst_spec.freq = sample_rate;
+        if (SDL_ConvertAudioSamples(&spec, pcm_data, pcm_size, &dst_spec,
+                                    &converted, &converted_len)) {
+            final_data = converted;
+            final_size = converted_len;
+            final_spec = dst_spec;
+        } else {
+            LL_MOE_WARN("AudioDataManager::load_audio_impl: 重采样失败 {} {}→{}Hz，按源率加载",
+                        file_path, info.sample_rate, sample_rate);
+            converted = nullptr;
+        }
+    }
+
+    AudioBase* audio = load_audio_from_raw(AudioKey{}, final_data, final_size, final_spec);
+    if (converted) SDL_free(converted);
     free(pcm_data);
 
     return audio;

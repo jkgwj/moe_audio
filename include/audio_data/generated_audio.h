@@ -83,9 +83,10 @@ public:
 
     /**
      * @brief 启动音频生成流程
+     * @param target_rate 忽略（程序化生成按 setup 时指定的 spec.freq 原生生成）
      * @return 启动结果，基类接口统一实现
      */
-    bool open() override;
+    bool open(int target_rate = 0) override;
 
     /**
      * @brief 停止音频生成，重置运行状态

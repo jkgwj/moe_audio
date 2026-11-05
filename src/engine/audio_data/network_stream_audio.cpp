@@ -66,7 +66,8 @@ void NetworkStreamAudio::set_underrun_callback(UnderrunCallback cb) {
     underrun_callback_ = std::move(cb);
 }
 
-bool NetworkStreamAudio::open() {
+bool NetworkStreamAudio::open(int target_rate) {
+    (void)target_rate;  // 网络流按 init 时的原生格式，不重采样
     eof_signaled_ = false;
     eof_consumed_ = false;
     current_frame_ = 0;

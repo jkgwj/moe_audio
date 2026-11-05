@@ -31,12 +31,14 @@ AudioEngine* MoeAudio::Init(std::string data_path, std::string unpack_key) {
     }
 #endif
 
-    mgr->load_audio_manifest(data_path);
-    timer = mgr->get_timer();
-
+    // 先开引擎（设备率先就绪），清单/常驻资源加载时才拿得到设备采样率做
+    // 源率→设备率重采样（引擎构造不依赖 manager，仅起命令线程 + 开设备）
     eng = AudioEngine::Instance();
     eng->set_data_manager(mgr);
     mgr->set_engine(eng);
+
+    mgr->load_audio_manifest(data_path, eng->get_sample_rate());
+    timer = mgr->get_timer();
     // 重武装淘汰计时器：单例构造只武装一次，Free→再 Init 后不重设会永久哑火
     mgr->arm_eviction_timer();
     return eng;

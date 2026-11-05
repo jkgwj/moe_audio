@@ -20,9 +20,11 @@ public:
 
     /**
      * @brief 打开音频数据源，初始化流状态
+     * @param target_rate 目标输出采样率(Hz)，0 = 按源率输出（不重采样）
+     *        非 0 时解码器内部重采样到该率（如设备率），帧口径统一为输出率
      * @return 打开成功返回 true，失败返回 false
      */
-    virtual bool open() = 0;
+    virtual bool open(int target_rate = 0) = 0;
 
     /**
      * @brief 关闭音频数据源，重置流状态

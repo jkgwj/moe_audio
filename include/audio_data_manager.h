@@ -79,23 +79,26 @@ public:
 
     /**
      * @brief 管理器初始化，批量加载所有已注册的常驻音频资源
+     * @param sample_rate 目标输出采样率(Hz)，0 = 按源率加载（不重采样）
      */
-    void init();
+    void init(int sample_rate = 0);
 
     /**
      * @brief 从 JSON 资源清单文件批量读取并注册所有音频资源
      * @param json_path 清单文件路径
+     * @param sample_rate 目标输出采样率(Hz)，0 = 按源率加载（不重采样）
      * @return 加载并注册成功返回 true，失败返回 false
      */
-    bool load_audio_manifest(const std::string& json_path);
+    bool load_audio_manifest(const std::string& json_path, int sample_rate = 0);
 
     /**
      * @brief 音频资源核心查找接口，按优先级多级检索并懒加载资源
      * @param key 音频资源唯一标识
+     * @param sample_rate 目标输出采样率(Hz)，仅在懒加载分支生效，0 = 按源率加载
      * @return 音频数据的共享所有权引用，未找到/加载失败返回空引用。
      *         调用方持有期间对象保证存活；map 锁内幂等（并发查找返回同一对象）
      */
-    std::shared_ptr<AudioBase> get_audio_data(AudioKey key);
+    std::shared_ptr<AudioBase> get_audio_data(AudioKey key, int sample_rate = 0);
 
     /**
      * @brief 为指定音频资源添加播放同步回调，播放时自动绑定至对应通道
@@ -215,21 +218,25 @@ private:
      * @param pack_format 封包格式标识，空=按原始文件解码
      * @param credential 封包口令（pack_format 为空时忽略）
      * @param target_format 目标音频输出格式
+     * @param sample_rate 目标输出采样率(Hz)，0 = 按源率加载（不重采样）
      * @return 音频数据基类指针，加载失败返回 nullptr
      */
     AudioBase* load_audio_impl(const std::string& file_path,
         const std::string& pack_format,
         const std::string& credential,
-        MOE_AudioFormat target_format);
+        MOE_AudioFormat target_format,
+        int sample_rate = 0);
 
     /**
      * @brief 按注册条目创建对应的音频数据源对象
      * FileStream → FileStreamAudio；PackagedStream → PackRegistry 查找
      * provider 后构造 PackagedStreamAudioData；其余类型走 load_audio_impl
      * @param entry 资源注册条目
+     * @param sample_rate 目标输出采样率(Hz)，0 = 按源率加载（不重采样）
      * @return 音频数据基类指针，格式未注册/加载失败返回 nullptr
      */
-    AudioBase* create_audio_source(const AudioResourceEntry& entry);
+    AudioBase* create_audio_source(const AudioResourceEntry& entry,
+        int sample_rate = 0);
 
     /**
      * @brief 将指定资源标记为常驻资源

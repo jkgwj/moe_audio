@@ -13,7 +13,9 @@ PackagedStreamAudioData::~PackagedStreamAudioData() {
     free();
 }
 
-bool PackagedStreamAudioData::open() {
+bool PackagedStreamAudioData::open(int target_rate) {
+    target_rate_ = target_rate;
+
     if (!provider_) {
         LL_MOE_CORE_ERROR("PackagedStreamAudioData::open: 无有效 provider");
         return false;
@@ -58,7 +60,8 @@ bool PackagedStreamAudioData::open() {
 }
 
 bool PackagedStreamAudioData::init_decoder() {
-    ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, 0);
+    // target_rate_ 非 0 时解码器内部重采样到该率（帧口径统一为输出率）
+    ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, target_rate_);
     config.encodingFormat = _to_ma_encoding(reader_->metadata().encoding);
 
     ma_result result = ma_decoder_init(on_read, on_seek, this, &config, &decoder_);

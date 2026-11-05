@@ -39,9 +39,10 @@ public:
 
     /**
      * @brief 打开音频流：创建 reader → 打开封包 → 初始化解码器
+     * @param target_rate 目标输出采样率(Hz)，0 = 按源率输出（不重采样）
      * @return 打开成功返回 true，失败返回 false
      */
-    bool open() override;
+    bool open(int target_rate = 0) override;
 
     /**
      * @brief 关闭音频流，关闭解码器与读取器并复位状态
@@ -121,6 +122,7 @@ private:
 
     SDL_AudioSpec              output_spec_{}; // 音频输出规格
     uint64_t                   total_pcm_frames_ = 0; // 音频总 PCM 帧数
+    int                        target_rate_ = 0; // 解码器输出采样率（open 时固定，seek 重初始化复用）
 
 #ifndef NDEBUG
     // debug 看门狗：音频线程 read_bytes 最长耗时（纳秒）。

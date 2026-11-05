@@ -27,9 +27,10 @@ public:
 
     /**
      * @brief 打开音频文件并初始化解码器
+     * @param target_rate 目标输出采样率(Hz)，0 = 按源率输出（不重采样）
      * @return 打开成功返回 true，失败返回 false
      */
-    bool open() override;
+    bool open(int target_rate = 0) override;
 
     /**
      * @brief 关闭解码器，释放文件与解码资源

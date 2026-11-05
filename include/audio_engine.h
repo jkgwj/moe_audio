@@ -273,6 +273,12 @@ public:
      */
     int get_channel_duration_ms(int channel);
 
+    /**
+     * @brief 获取音频设备的实际采样率
+     * @return 设备采样率(Hz)，设备未初始化时返回 0
+     */
+    int get_sample_rate() const { return device_spec_.freq; }
+
 
     /**
      * @brief 判断指定音频资源是否正在播放

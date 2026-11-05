@@ -29,7 +29,8 @@ bool GeneratedAudio::setup(const SDL_AudioSpec& spec, GeneratorFunc generator,
     return true;
 }
 
-bool GeneratedAudio::open() {
+bool GeneratedAudio::open(int target_rate) {
+    (void)target_rate;  // 程序化生成按 setup 时的原生率，不重采样
     started_ = false;
     current_frame_ = 0;
     return true;

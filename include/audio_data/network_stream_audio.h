@@ -66,9 +66,10 @@ public:
 
     /**
      * @brief 启动音频流播放状态
+     * @param target_rate 忽略（网络流按 init 时的原生格式，不重采样）
      * @return 启动结果
      */
-    bool open() override;
+    bool open(int target_rate = 0) override;
 
     /**
      * @brief 停止音频流，重置读取状态

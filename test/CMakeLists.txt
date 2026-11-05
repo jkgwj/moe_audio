@@ -81,3 +81,22 @@ target_link_libraries(${SEEK_NAME} PRIVATE
 set_target_properties(${SEEK_NAME} PROPERTIES
     VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 )
+
+# ─── 源率→设备率重采样测试（test_resample.cpp，C++）───
+
+set(RESAMPLE_NAME moe_audio_resample_test)
+
+add_executable(${RESAMPLE_NAME}
+    test_resample.cpp
+)
+
+target_link_libraries(${RESAMPLE_NAME} PRIVATE
+    moe_audio
+    moe_audio_includes
+    moe_audio_compile_options
+    SDL3::SDL3
+)
+
+set_target_properties(${RESAMPLE_NAME} PROPERTIES
+    VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+)
