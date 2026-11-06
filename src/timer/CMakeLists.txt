@@ -4,7 +4,7 @@ set(MODULE_NAME timer)
 
 # 手动列出源文件
 set(MODULE_SOURCES
-    timer.cpp
+    Timer.cpp
 )
 
 

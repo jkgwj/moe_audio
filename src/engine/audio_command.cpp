@@ -1,8 +1,8 @@
-#include "audio_command.h"
+#include "engine/audio_command.h"
 
 #ifdef AUDIO_ENABLE_COMMAND
 
-#include "audio_engine.h"
+#include "engine/audio_engine.h"
 #include <sstream>
 #include <vector>
 #include <cctype>

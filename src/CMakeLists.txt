@@ -15,14 +15,15 @@ set(MOE_AUDIO_SOURCES
     engine/audio_command.cpp
     engine/effect_chain.cpp
 
-    # audio 数据
-    engine/audio_data/pcm_audio_data.cpp
-    engine/audio_data/file_stream_audio.cpp
-    engine/audio_data/generated_audio.cpp
-    engine/audio_data/network_stream_audio.cpp
-    engine/audio_data/packaged_stream_audio.cpp
-    engine/audio_data/stream_prefetch_engine.cpp
-    engine/audio_data/stream_playback_source.cpp
+    # audio 数据源（具体实现）
+    data/sources/pcm_audio_data.cpp
+    data/sources/file_stream_audio.cpp
+    data/sources/generated_audio.cpp
+    data/sources/network_stream_audio.cpp
+
+    # 播放源 / 预取
+    data/playback/stream_playback_source.cpp
+    data/playback/stream_prefetch_engine.cpp
 
     # audio 音效
     engine/effects/echo_effect.cpp
@@ -33,21 +34,22 @@ set(MOE_AUDIO_SOURCES
     engine/effects/fade_in_effect.cpp
     engine/effects/fade_out_effect.cpp
 
-    # data 模块
-    audio_data_manager/audio_data_manager.cpp
-    audio_data_manager/audio_resource_manifest.cpp
-    audio_data_manager/moe_decoder.cpp
-    audio_data_manager/libs_impl/miniaudio_impl.c
-    audio_data_manager/libs_impl/stb_vorbis_impl.c
+    # 资源域
+    resource/audio_data_manager.cpp
+    resource/detail/audio_resource_manifest.cpp
+    resource/detail/moe_decoder.cpp
+    resource/detail/libs_impl/miniaudio_impl.c
+    resource/detail/libs_impl/stb_vorbis_impl.c
 
-    # 封包抽象层
+    # 封包模块
     pack/pack_registry.cpp
+    pack/packaged_stream_audio.cpp
 )
 
 # moe-pack 适配器（条件化：关闭后引擎不含任何 moe-pack/libsodium 依赖）
 if(MOE_AUDIO_ENABLE_MOEPACK)
     list(APPEND MOE_AUDIO_SOURCES
-        pack_adapters/moepack/moe_pack_provider.cpp
+        pack/moepack/moe_pack_factory.cpp
     )
 endif()
 

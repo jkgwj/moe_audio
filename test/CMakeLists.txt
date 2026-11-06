@@ -119,3 +119,31 @@ target_link_libraries(${PREFETCH_NAME} PRIVATE
 set_target_properties(${PREFETCH_NAME} PROPERTIES
     VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 )
+
+# ─── 测试资源同步（构建时复制 res/ 到输出目录）───
+# copy_directory_if_different（CMake ≥ 3.26）：仅复制有变化的文件，
+# 避免 114MB 资源每次构建全量拷贝。
+if(EXISTS "${CMAKE_SOURCE_DIR}/res")
+    add_custom_target(moe_audio_sync_res ALL
+        COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different
+                "${CMAKE_SOURCE_DIR}/res"
+                "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/res"
+        COMMENT "同步 res/ -> 输出目录"
+        VERBATIM
+    )
+
+    # 构建任一测试 target 时先同步 res（不只依赖 ALL_BUILD）
+    if(TARGET moe_audio_sync_res)
+        foreach(_test_target
+                ${TEST_NAME}
+                ${C_SMOKE_NAME}
+                ${EVICT_NAME}
+                ${SEEK_NAME}
+                ${RESAMPLE_NAME}
+                ${PREFETCH_NAME})
+            if(TARGET ${_test_target})
+                add_dependencies(${_test_target} moe_audio_sync_res)
+            endif()
+        endforeach()
+    endif()
+endif()

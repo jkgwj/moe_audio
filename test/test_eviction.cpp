@@ -15,7 +15,7 @@
 // 引擎 Free→Init 完整重启（设备/命令线程）为既有限制，② 只验证武装机制。
 //
 #include "moe_audio.h"
-#include "audio_data_manager.h"
+#include "resource/audio_data_manager.h"
 #include "LL_MOE_LOG.h"
 #include <SDL3/SDL.h>
 #include <atomic>

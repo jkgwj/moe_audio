@@ -1,4 +1,4 @@
-#include "effects/fade_in_effect.h"
+#include "engine/effects/fade_in_effect.h"
 #include <algorithm>
 
 FadeInEffect::FadeInEffect(int duration_ms, float start_volume,

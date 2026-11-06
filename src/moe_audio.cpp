@@ -2,7 +2,7 @@
 #include "pack/pack_registry.h"
 
 #ifdef MOE_AUDIO_ENABLE_MOEPACK
-#include "pack/moe_pack_factory.h"
+#include "pack/moepack/moe_pack_factory.h"
 #endif
 
 // ═══════════════════════════════════════════════

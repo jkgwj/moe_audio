@@ -1,4 +1,4 @@
-#include "effects/highpass_effect.h"
+#include "engine/effects/highpass_effect.h"
 #include <algorithm>
 #include <cmath>
 

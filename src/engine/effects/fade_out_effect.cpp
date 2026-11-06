@@ -1,4 +1,4 @@
-#include "effects/fade_out_effect.h"
+#include "engine/effects/fade_out_effect.h"
 #include <algorithm>
 
 FadeOutEffect::FadeOutEffect(int duration_ms, float start_volume,

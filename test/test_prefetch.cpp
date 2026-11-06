@@ -4,9 +4,9 @@
 // 验证填充线程与 ring 的：连续 drain / seek / loop 回绕 / EOF→finished / stop。
 // 注意：drain 非阻塞，填充线程尚未就绪时返回 0，需轮询等待。
 
-#include "audio_data/file_stream_audio.h"
-#include "audio_data/stream_audio_data.h"
-#include "audio_data/stream_prefetch_engine.h"
+#include "data/sources/file_stream_audio.h"
+#include "data/stream_audio_data.h"
+#include "data/playback/stream_prefetch_engine.h"
 #include "LL_MOE_LOG.h"
 #include <algorithm>
 #include <chrono>

@@ -9,14 +9,14 @@
 
 #include "moe_audio_c.h"
 #include "moe_audio.h"
-#include "audio_engine.h"
-#include "audio_data_manager.h"
-#include "audio_config.h"
-#include "effects/echo_effect.h"
-#include "effects/reverb_effect.h"
-#include "effects/lowpass_effect.h"
-#include "effects/highpass_effect.h"
-#include "effects/fade_in_effect.h"
+#include "engine/audio_engine.h"
+#include "resource/audio_data_manager.h"
+#include "core/audio_config.h"
+#include "engine/effects/echo_effect.h"
+#include "engine/effects/reverb_effect.h"
+#include "engine/effects/lowpass_effect.h"
+#include "engine/effects/highpass_effect.h"
+#include "engine/effects/fade_in_effect.h"
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
