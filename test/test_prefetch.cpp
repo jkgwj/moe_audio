@@ -5,8 +5,10 @@
 // 注意：drain 非阻塞，填充线程尚未就绪时返回 0，需轮询等待。
 
 #include "audio_data/file_stream_audio.h"
+#include "audio_data/stream_audio_data.h"
 #include "audio_data/stream_prefetch_engine.h"
 #include "LL_MOE_LOG.h"
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -69,6 +71,56 @@ static uint64_t drain_poll(StreamPrefetchEngine& eng, std::vector<float>& buf,
     }
     return got;
 }
+
+// 慢源：read_frames 每 chunk sleep，模拟解码比实时慢（触发填充线程跟不上 → underrun）
+class SlowStreamSource : public StreamAudioData {
+public:
+    SlowStreamSource(int rate, uint64_t total, int sleep_ms)
+        : rate_(rate), total_(total), sleep_ms_(sleep_ms) {}
+
+    bool open(int) override { frame_ = 0; eof_ = false; return true; }
+    void close() override { frame_ = 0; eof_ = false; }
+
+    bool is_eof() const override { return eof_; }
+
+    int64_t seek_frame(uint64_t frame) override {
+        frame_ = (frame > total_) ? total_ : frame;
+        eof_ = false;
+        return static_cast<int64_t>(frame_);
+    }
+
+    std::unique_ptr<StreamAudioData> clone() const override {
+        return std::make_unique<SlowStreamSource>(rate_, total_, sleep_ms_);
+    }
+
+    uint64_t read_frames(void* buffer, uint64_t frame_count, uint64_t /*start_frame*/) override {
+        uint64_t n = frame_count;
+        if (n > total_ - frame_) n = total_ - frame_;
+        if (n == 0) { eof_ = true; return 0; }
+        std::this_thread::sleep_for(std::chrono::milliseconds(sleep_ms_));  // 模拟慢解码
+        std::fill_n(static_cast<float*>(buffer), n, 0.0f);  // 静音即可
+        frame_ += n;
+        if (frame_ >= total_) eof_ = true;
+        return n;
+    }
+
+    SDL_AudioSpec get_audio_spec() const override {
+        SDL_AudioSpec s{};
+        s.freq = rate_; s.channels = 1; s.format = SDL_AUDIO_F32;
+        return s;
+    }
+    uint64_t get_total_frames() const override { return total_; }
+    bool is_valid() const override { return true; }
+    int get_duration_ms() const override { return static_cast<int>(total_ * 1000 / rate_); }
+    void free() override { close(); }
+
+private:
+    int rate_;
+    uint64_t total_;
+    int sleep_ms_;
+    uint64_t frame_ = 0;
+    bool eof_ = false;
+};
 
 int main(void) {
     SetConsoleOutputCP(65001);
@@ -145,6 +197,30 @@ int main(void) {
         }
         check(!eng.finished(), "无限循环不 finished");
         check(eng.position() == drained % total, "无限循环 position 回绕 == drained%total");
+    }
+
+    // ── 测试 4：慢源触发 underrun（填充跟不上 → drain 返回 0 补静音）──
+    {
+        const uint64_t slow_total = 8820;  // 0.2s，10 个 chunk
+        auto slow = std::make_unique<SlowStreamSource>(rate, slow_total, 50);  // 每 chunk 50ms ≈ 0.4x 实时
+        StreamPrefetchEngine eng(std::move(slow), 1);
+
+        uint64_t drained = 0;
+        int safety = 0;
+        bool saw_underrun = false;
+        while (true) {
+            uint64_t n = eng.drain(buf.data(), 1024);
+            drained += n;
+            if (n == 0) {
+                if (eng.finished()) break;
+                saw_underrun = true;
+                if (++safety > 5000) { check(false, "慢源 drain 死循环"); break; }
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+        }
+        check(saw_underrun, "慢源触发 underrun（填充跟不上）");
+        check(eng.underrun_count() > 0, "underrun 计数 > 0");
+        check(drained == slow_total, "慢源最终完整 drain == total");
     }
 
     std::remove(wav);
