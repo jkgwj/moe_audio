@@ -21,6 +21,8 @@ set(MOE_AUDIO_SOURCES
     engine/audio_data/generated_audio.cpp
     engine/audio_data/network_stream_audio.cpp
     engine/audio_data/packaged_stream_audio.cpp
+    engine/audio_data/stream_prefetch_engine.cpp
+    engine/audio_data/stream_playback_source.cpp
 
     # audio 音效
     engine/effects/echo_effect.cpp

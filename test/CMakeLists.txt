@@ -100,3 +100,22 @@ target_link_libraries(${RESAMPLE_NAME} PRIVATE
 set_target_properties(${RESAMPLE_NAME} PROPERTIES
     VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 )
+
+# ─── prefetch 引擎独立单测（test_prefetch.cpp，C++）───
+
+set(PREFETCH_NAME moe_audio_prefetch_test)
+
+add_executable(${PREFETCH_NAME}
+    test_prefetch.cpp
+)
+
+target_link_libraries(${PREFETCH_NAME} PRIVATE
+    moe_audio
+    moe_audio_includes
+    moe_audio_compile_options
+    SDL3::SDL3
+)
+
+set_target_properties(${PREFETCH_NAME} PROPERTIES
+    VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+)

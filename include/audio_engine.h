@@ -99,6 +99,8 @@ public:
      * @brief 跳转播放位置（key 维度，异步命令）
      *        仅对 Playing/Paused 通道生效；Stoped/Completed/Error 为 no-op。
      *        副作用：取消一次性效果（淡入/淡出）、清定时同步回调、保留结束回调。
+     *        流式源 seek 可能因填充线程慢而超时（防御性 500ms）：超时后不回滚，
+     *        最终可能生效，以 get_position 为准；兜底超时（2s）后通道转 Error。
      * @param key 音频资源唯一标识
      * @param ms 目标时间（毫秒），越界 clamp 到 [0, 总时长]
      */
@@ -529,6 +531,12 @@ private:
      * @brief 查询是否存在处于播放状态的通道
      */
     bool any_channel_playing() const;
+
+    /**
+     * @brief 自愈 seek 超时挂起（命令线程 tick 调用）：
+     * 扫描 pending_seek_gen_ != 0 的通道——落地则恢复 Playing，超兜底则转 Error
+     */
+    void poll_pending_seek();
 
 
     /**

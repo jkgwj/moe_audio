@@ -51,6 +51,14 @@ inline constexpr int MAX_ACTIVE_RESOURCES = 13;     // 活跃资源上限（超�
 // ── 诊断 ──
 inline constexpr int READ_WATCHDOG_MS = 1;   // 音频线程 read 超时告警阈值(ms)
 
+// ── 预缓冲（prefetch）──
+inline constexpr int PREFETCH_RING_MS        = 50;    // 环形缓冲深度(ms)，构造转帧 = ms*设备率/1000
+inline constexpr int PREFETCH_CHUNK_MS       = 20;    // 填充线程单次 read_next 上限(ms)
+inline constexpr int PREFETCH_POLL_MS        = 2;     // 填充线程背压/信号轮询间隔(ms)
+inline constexpr int PREFETCH_SEEK_WARN_MS    = 50;   // seek 慢告警阈值(ms)
+inline constexpr int PREFETCH_SEEK_TIMEOUT_MS = 500;  // seek 防御性超时(ms)，超时后不回滚
+inline constexpr int PREFETCH_SEEK_STUCK_MS   = 2000; // seek 落地兜底超时(ms)：挂起超此即转 Error
+
 // ── 默认值 ──
 inline constexpr int DEFAULT_FADE_MS = 500;  // fade_out 默认淡出时长(ms)
 
