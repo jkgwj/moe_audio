@@ -81,6 +81,13 @@ int main(void) {
           "init(NULL) 返回 INVALID_ARGUMENT");
     CHECK(moe_audio_init("res/audio_manifest.json", "bleach") == MOE_AUDIO_OK,
           "init 加载清单成功");
+    {
+        int32_t hz = 0;
+        CHECK(moe_audio_get_sample_rate(&hz) == MOE_AUDIO_OK && hz > 0,
+              "get_sample_rate 返回设备采样率");
+        CHECK(moe_audio_get_sample_rate(NULL) == MOE_AUDIO_ERR_INVALID_ARGUMENT,
+              "get_sample_rate(NULL) 返回 INVALID_ARGUMENT");
+    }
     CHECK(moe_audio_init("res/audio_manifest.json", "bleach") == MOE_AUDIO_ERR_FAILED,
           "重复 init 被拒绝");
     CHECK(moe_audio_play("999", 1) == MOE_AUDIO_ERR_KEY_NOT_FOUND,

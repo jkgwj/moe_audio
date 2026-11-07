@@ -593,6 +593,19 @@ moe_audio_result moe_audio_get_channel_duration_ms(int32_t channel, int64_t* out
     return MOE_AUDIO_OK;
 }
 
+// ── 设备信息 ────────────────────────────────────────────────────
+
+moe_audio_result moe_audio_get_sample_rate(int32_t* out_hz) {
+    AudioEngine* e = eng_or_error();
+    if (!e) return MOE_AUDIO_ERR_NOT_INITIALIZED;
+    if (!out_hz) {
+        set_error("out 为空");
+        return MOE_AUDIO_ERR_INVALID_ARGUMENT;
+    }
+    *out_hz = e->get_sample_rate();
+    return MOE_AUDIO_OK;
+}
+
 // ── 键↔通道映射 ────────────────────────────────────────────────
 
 moe_audio_result moe_audio_get_channel_of(const char* key, int32_t* out_channel) {

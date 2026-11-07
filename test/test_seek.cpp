@@ -87,6 +87,10 @@ int main(void) {
               "C API get_position_ms 可用");
         check(moe_audio_get_channel_position_ms(c_ch, &c_ms) == MOE_AUDIO_OK && c_ms >= 29500,
               "C API get_channel_position_ms 可用");
+
+        int32_t c_rate = 0;
+        check(moe_audio_get_sample_rate(&c_rate) == MOE_AUDIO_OK && c_rate == rate,
+              "C API get_sample_rate 与 C++ 一致");
     }
 
     /* ② Paused 通道 seek：保持 Paused */
