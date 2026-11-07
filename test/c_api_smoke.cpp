@@ -172,26 +172,34 @@ int main(void) {
     /* ── 9. 系统级挂起：设备停表，状态不迁移 ── */
     {
         int64_t t0 = 0, t1 = 0;
+        int64_t p0 = 0, p1 = 0;
         moe_audio_get_time_ms("2", &t0);
+        moe_audio_get_position_ms("2", &p0);
         CHECK(moe_audio_suspend_all() == MOE_AUDIO_OK, "suspend_all 成功");
         CHECK(moe_audio_is_suspended(), "is_suspended == true");
         CHECK(moe_audio_is_playing("2"), "挂起期间 is_playing 仍 true（状态不迁移）");
         LISTEN(3000, "设备级静音——查询仍显示播放中（与业务暂停语义不同）");
         moe_audio_get_time_ms("2", &t1);
+        moe_audio_get_position_ms("2", &p1);
         CHECK(t1 - t0 < 200, "挂起期间时间冻结");
+        CHECK(p1 - p0 >= 0 && p1 - p0 < 200, "挂起期间 position_ms 冻结");
         CHECK(moe_audio_suspend_all() == MOE_AUDIO_OK, "重复 suspend_all 幂等");
     }
 
     /* ── 10. 系统级恢复 ── */
     {
         int64_t t1 = 0, t2 = 0;
+        int64_t p1 = 0, p2 = 0;
         moe_audio_get_time_ms("2", &t1);
+        moe_audio_get_position_ms("2", &p1);
         CHECK(moe_audio_resume_all() == MOE_AUDIO_OK, "resume_all 成功");
         CHECK(moe_audio_resume_all() == MOE_AUDIO_OK, "重复 resume_all 幂等");
         CHECK(!moe_audio_is_suspended(), "is_suspended == false");
         LISTEN(3000, "从冻结点无缝继续");
         moe_audio_get_time_ms("2", &t2);
+        moe_audio_get_position_ms("2", &p2);
         CHECK(t2 > t1, "resume_all 后时间重新前进");
+        CHECK(p2 > p1, "resume_all 后 position_ms 重新前进");
     }
 
     /* ── 11. 音量（异步命令轮询生效）+ 键↔通道查询 ── */
@@ -224,6 +232,15 @@ int main(void) {
               "get_channel_of(\"2\") 找到通道");
         CHECK(moe_audio_get_key_of_channel(ch, keybuf, sizeof(keybuf)) == MOE_AUDIO_OK
               && strcmp(keybuf, "2") == 0, "get_key_of_channel 反查键一致");
+
+        int64_t pos_ms = -1;
+        int64_t ch_pos_ms = -1;
+        CHECK(moe_audio_get_position_ms("2", &pos_ms) == MOE_AUDIO_OK && pos_ms >= 0,
+              "get_position_ms 返回 OK");
+        CHECK(moe_audio_get_channel_position_ms(ch, &ch_pos_ms) == MOE_AUDIO_OK
+              && ch_pos_ms >= 0, "get_channel_position_ms 返回 OK");
+        CHECK(pos_ms - ch_pos_ms <= 50 && ch_pos_ms - pos_ms <= 50,
+              "key/通道 position_ms 一致（±50ms）");
 
         CHECK(moe_audio_set_volume("2", 1.0f) == MOE_AUDIO_OK, "音量恢复提交");
         SDL_Delay(100);  /* 等异步命令生效 */

@@ -31,8 +31,8 @@ class AudioDataManager;
 // 4. 音效系统：区分「单通道前置音效」与「全局混音后音效」，支持动态增删音效；
 // 5. 辅助能力：播放淡出、定时同步回调、播放状态查询、位置/时长统计等。
 //
-// 使用约定：上层业务请勿直接调用本类接口，统一通过 audio_api.h 提供的
-// AudioPlayer 封装类进行操作。
+// 使用约定：上层业务通过 audio_api.h 聚合头引入；C/C++ 门面见
+// moe_audio.h / moe_audio_c.h，勿直接依赖本类的内部实现细节。
 // ========================================================================
 class AudioEngine {
 public:
@@ -246,6 +246,30 @@ public:
      * @return 当前读取帧索引
      */
     uint64_t get_channel_position(int channel);
+
+    /**
+     * @brief 获取指定音频资源当前轮内的播放位置(毫秒)
+     *
+     * 取自 read_position 原子快照，按设备采样率换算：
+     *   - seek 后跳到目标位置；
+     *   - 循环播放时随轮次回绕；
+     *   - 与 get_time_ms 不同：后者是自 Play 起的累计时长，
+     *     seek 不跳、loop 不回绕。
+     * 【线程】无锁；key 维度需先查通道，seek 期间可能短暂等待。
+     * @param key 音频资源唯一标识
+     * @return 当前轮内播放位置(毫秒)；无播放/设备未就绪返回 0
+     */
+    int64_t get_position_ms(AudioKey key);
+
+    /**
+     * @brief 获取指定通道当前轮内的播放位置(毫秒)
+     *
+     * 语义同 get_position_ms；通道维度为纯原子读，无锁，
+     * 适合 UI 高频查询。
+     * @param channel 目标通道编号
+     * @return 当前轮内播放位置(毫秒)；无播放/设备未就绪返回 0
+     */
+    int64_t get_channel_position_ms(int channel);
 
     /**
      * @brief 获取指定音频资源已播放时长(毫秒)

@@ -354,6 +354,17 @@ uint64_t AudioEngine::get_channel_position(int channel) {
     return channels_[channel].read_position.load();
 }
 
+int64_t AudioEngine::get_position_ms(AudioKey key) {
+    return get_channel_position_ms(find_channel_by_key(key));
+}
+
+int64_t AudioEngine::get_channel_position_ms(int channel) {
+    if (channel < 0 || channel >= MAX_CHANNELS) return 0;
+    uint64_t frames = channels_[channel].read_position.load();  // 原子快照
+    if (time_per_frame_ms_ <= 0.0) return 0;                    // 设备未就绪
+    return static_cast<int64_t>(frames * time_per_frame_ms_);
+}
+
 int AudioEngine::get_time_ms(AudioKey key) {
     int channel = find_channel_by_key(key);
     return get_channel_time_ms(channel);

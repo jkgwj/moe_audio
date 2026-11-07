@@ -488,6 +488,20 @@ moe_audio_result moe_audio_get_position(const char* key, uint64_t* out_frames) {
     return MOE_AUDIO_OK;
 }
 
+moe_audio_result moe_audio_get_position_ms(const char* key, int64_t* out_ms) {
+    AudioEngine* e = eng_or_error();
+    if (!e) return MOE_AUDIO_ERR_NOT_INITIALIZED;
+    if (!valid_key(key) || !out_ms) {
+        set_error("key 或 out 为空");
+        return MOE_AUDIO_ERR_INVALID_ARGUMENT;
+    }
+    moe_audio_result pre = check_key_registered(e, key);
+    if (pre != MOE_AUDIO_OK) return pre;
+
+    *out_ms = e->get_position_ms(key);
+    return MOE_AUDIO_OK;
+}
+
 // ── 参数与查询（通道维度）───────────────────────────────────────
 
 moe_audio_result moe_audio_set_channel_volume(int32_t channel, float volume) {
@@ -543,6 +557,17 @@ moe_audio_result moe_audio_get_channel_position(int32_t channel, uint64_t* out_f
         return MOE_AUDIO_ERR_INVALID_ARGUMENT;
     }
     *out_frames = e->get_channel_position(channel);
+    return MOE_AUDIO_OK;
+}
+
+moe_audio_result moe_audio_get_channel_position_ms(int32_t channel, int64_t* out_ms) {
+    AudioEngine* e = eng_or_error();
+    if (!e) return MOE_AUDIO_ERR_NOT_INITIALIZED;
+    if (!valid_channel(channel) || !out_ms) {
+        set_error("通道越界或 out 为空");
+        return MOE_AUDIO_ERR_INVALID_ARGUMENT;
+    }
+    *out_ms = e->get_channel_position_ms(channel);
     return MOE_AUDIO_OK;
 }
 

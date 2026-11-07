@@ -61,6 +61,34 @@ int main(void) {
     }
     check(moved, "seek 后位置前进（播放继续）");
 
+    /* ①-补：position_ms 语义（seek 后跳变；get_time_ms 仍为累计） */
+    {
+        int rate = eng->get_sample_rate();
+        check(rate > 0, "设备采样率有效");
+        uint64_t pframes = eng->get_channel_position(0);
+        int64_t pms = eng->get_channel_position_ms(0);
+        int64_t pms_key = eng->get_position_ms(key);
+        int64_t expect_ms = rate > 0
+            ? static_cast<int64_t>(pframes * 1000.0 / rate) : 0;
+        /* 两次读取之间音频线程可能推进一个缓冲，允许 ±50ms */
+        check(pms - expect_ms <= 50 && expect_ms - pms <= 50,
+              "position_ms 与 position 换算一致（±50ms）");
+        check(pms_key - pms <= 50 && pms - pms_key <= 50,
+              "key/通道 position_ms 一致（±50ms）");
+        check(pms >= 29500 && pms <= 32000, "seek 后 position_ms 落在目标附近");
+        check(eng->get_channel_time_ms(0) < 10000,
+              "get_time_ms 保持累计语义（不随 seek 跳到 30s）");
+
+        int64_t c_ms = -1;
+        int32_t c_ch = -1;
+        check(moe_audio_get_channel_of(key, &c_ch) == MOE_AUDIO_OK && c_ch == 0,
+              "C API get_channel_of 定位通道");
+        check(moe_audio_get_position_ms(key, &c_ms) == MOE_AUDIO_OK && c_ms >= 29500,
+              "C API get_position_ms 可用");
+        check(moe_audio_get_channel_position_ms(c_ch, &c_ms) == MOE_AUDIO_OK && c_ms >= 29500,
+              "C API get_channel_position_ms 可用");
+    }
+
     /* ② Paused 通道 seek：保持 Paused */
     eng->SetChannelPaused(0, true);
     SDL_Delay(100);
@@ -68,6 +96,10 @@ int main(void) {
     eng->seek_channel(0, 60000);
     SDL_Delay(200);
     check(eng->get_channel_state(0) == MOE_AudioState::Paused, "Paused 通道 seek 后保持 Paused");
+    {
+        int64_t pms = eng->get_channel_position_ms(0);
+        check(pms >= 59500 && pms <= 60500, "Paused seek 后 position_ms == 目标");
+    }
 
     /* ③ seek 到末尾 → resume 后自然 Completed */
     eng->seek_channel(0, 999999);  // 超长，clamp 到末尾
@@ -78,6 +110,8 @@ int main(void) {
         completed = (eng->get_channel_state(0) == MOE_AudioState::Completed);
     }
     check(completed, "seek 到末尾后 resume → 自然 Completed");
+    check(eng->get_channel_position_ms(0) >= eng->get_channel_duration_ms(0) - 100,
+          "Completed 后 position_ms == 总时长附近");
 
     /* ④ 淡出中 seek：淡出被取消（通道不停） */
     eng->Play_ex(key, 0, 1);
@@ -95,6 +129,7 @@ int main(void) {
     eng->seek_channel(0, 10000);
     SDL_Delay(100);
     check(eng->get_channel_state(0) == MOE_AudioState::Stoped, "Stoped 通道 seek 为 no-op");
+    check(eng->get_channel_position_ms(0) == 0, "Stoped 后 position_ms == 0");
 
     /* ⑥ C API：未注册键 / 未播放键 */
     check(moe_audio_seek("999", 1000) == MOE_AUDIO_ERR_KEY_NOT_FOUND,

@@ -14,7 +14,9 @@
  *    连续两次 pause 不会像 toggle 那样"暂停又恢复"。
  * 3. 同步执行组：通道走带（play_on_channel/stop_channel/...）、音效、
  *    回调注册、postmix、全部查询——在调用者线程立即生效。
- * 4. 查询（is_playing/get_state/get_time_ms 等）同步返回引擎原子状态。
+ * 4. 查询（is_playing/get_state/get_time_ms/get_position_ms 等）同步返回
+ *    引擎原子快照。get_position_ms 的 key 维度需先查通道，seek 期间可能
+ *    短暂等待；UI 高频查询请用通道维度。
  * 5. moe_audio_update：仅允许固定单线程周期调用（驱动资源淘汰计时器）。
  *    生命周期操作（init/free/suspend/resume）进行中时跳拍返回 OK；
  *    计时器到期后由库内部命令线程执行淘汰（延迟 ≤10ms）。
@@ -196,14 +198,21 @@ MOE_AUDIO_API MOE_AUDIO_STATE moe_audio_get_state(const char* key);
 
 MOE_AUDIO_API bool moe_audio_is_playing(const char* key);
 
-/** 已播放时长（毫秒）。 */
+/** 已播放时长（毫秒）：自 Play 起累计，seek 不重置、loop 持续累加；
+ *  当前播放位置请用 moe_audio_get_position_ms。 */
 MOE_AUDIO_API moe_audio_result moe_audio_get_time_ms(const char* key, int64_t* out_ms);
 
 /** 总时长（毫秒）。 */
 MOE_AUDIO_API moe_audio_result moe_audio_get_duration_ms(const char* key, int64_t* out_ms);
 
-/** 当前播放帧位置。 */
+/** 当前播放帧位置（设备采样率下的帧；需要毫秒请用
+ *  moe_audio_get_position_ms）。 */
 MOE_AUDIO_API moe_audio_result moe_audio_get_position(const char* key, uint64_t* out_frames);
+
+/** 当前轮内播放位置（毫秒）。seek 后跳到目标、循环时回绕；
+ *  与 get_time_ms（自 Play 起的累计时长）不同。异步 seek 生效前
+ *  查询可能仍为旧值；key 维度 seek 期间可能短暂等待。 */
+MOE_AUDIO_API moe_audio_result moe_audio_get_position_ms(const char* key, int64_t* out_ms);
 
 /* ── 参数与查询（通道维度）────────────────────────────────────── */
 
@@ -215,6 +224,12 @@ MOE_AUDIO_API MOE_AUDIO_STATE moe_audio_get_channel_state(int32_t channel);
 MOE_AUDIO_API bool moe_audio_is_channel_playing(int32_t channel);
 
 MOE_AUDIO_API moe_audio_result moe_audio_get_channel_position(int32_t channel, uint64_t* out_frames);
+
+/** 通道维度当前轮内播放位置（毫秒）；纯原子读，无锁。语义同
+ *  moe_audio_get_position_ms。 */
+MOE_AUDIO_API moe_audio_result moe_audio_get_channel_position_ms(int32_t channel, int64_t* out_ms);
+
+/** 通道维度已播放时长（毫秒），语义同 moe_audio_get_time_ms。 */
 MOE_AUDIO_API moe_audio_result moe_audio_get_channel_time_ms(int32_t channel, int64_t* out_ms);
 MOE_AUDIO_API moe_audio_result moe_audio_get_channel_duration_ms(int32_t channel, int64_t* out_ms);
 
