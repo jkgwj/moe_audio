@@ -1,4 +1,9 @@
-﻿#pragma once
+﻿/*
+ * SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 jkgwj
+ */
+
+#pragma once
 #include "core/audio_types.h"
 #include "data/audio_base.h"
 #include "data/sources/pcm_audio_data.h"

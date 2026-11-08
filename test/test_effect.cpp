@@ -1,4 +1,7 @@
-﻿// test_effect.cpp — MoeAudio 效果器使用示例 (SDL3 回调框架)
+﻿// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 jkgwj
+
+// test_effect.cpp — MoeAudio 效果器使用示例 (SDL3 回调框架)
 //
 // 演示核心用法:
 //   1. MoeAudio::Init() 初始化引擎

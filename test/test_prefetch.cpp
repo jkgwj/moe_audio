@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 jkgwj
+
 // test_prefetch.cpp — StreamPrefetchEngine 独立单测
 //
 // 直接构造 FileStream 游标 + StreamPrefetchEngine，不经过 SDL 设备，

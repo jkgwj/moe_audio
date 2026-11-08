@@ -1,4 +1,9 @@
-﻿#pragma once
+﻿/*
+ * SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 jkgwj
+ */
+
+#pragma once
 #include "core/audio_types.h"
 #include "core/audio_config.h"
 #include "engine/audio_channel.h"
@@ -300,7 +305,10 @@ public:
     int get_channel_duration_ms(int channel);
 
     /**
-     * @brief 获取音频设备的实际采样率
+     * @brief 获取音频设备的实际播放采样率
+     *
+     * 资源在加载/打开时已重采样到该率，因此它也是所有通道的实际
+     * 播放采样率。设备格式在引擎构造期确定，之后只读。
      * @return 设备采样率(Hz)，设备未初始化时返回 0
      */
     int get_sample_rate() const { return device_spec_.freq; }

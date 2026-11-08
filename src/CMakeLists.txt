@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 jkgwj
+
 
 #--- 子模块 (条件化: 上层已有则跳过编译) ---
 if(MOE_AUDIO_BUNDLED_LL_MOE_LOG)

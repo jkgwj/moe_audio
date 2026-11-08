@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 jkgwj
+
 #include "resource/detail/audio_resource_manifest.h"
 #include <nlohmann/json.hpp>
 #include <fstream>

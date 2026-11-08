@@ -1,4 +1,7 @@
-﻿#include "data/sources/generated_audio.h"
+﻿// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 jkgwj
+
+#include "data/sources/generated_audio.h"
 #include <cmath>
 #include <cstring>
 

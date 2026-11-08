@@ -1,4 +1,7 @@
-﻿#include "data/sources/pcm_audio_data.h"
+﻿// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 jkgwj
+
+#include "data/sources/pcm_audio_data.h"
 #include <cstring>
 
 PCMAudioData::PCMAudioData(const void* data, uint64_t data_size,

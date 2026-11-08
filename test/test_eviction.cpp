@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 jkgwj
+
 // test_eviction.cpp — 资源淘汰与写者串行化测试（独立于效果器示例）
 //
 // 验证本轮"淘汰驱动缺位根治"的产物：

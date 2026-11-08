@@ -1,4 +1,7 @@
-﻿#include "miniaudio.h"
+﻿// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 jkgwj
+
+#include "miniaudio.h"
 #include "resource/detail/moe_decoder.h"
 #include "LL_MOE_LOG.h"
 #include <cstdlib>

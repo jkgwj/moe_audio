@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 jkgwj
+
 // test_resample.cpp — 源率 → 设备率重采样测试
 //
 // 程序内生成一个 48kHz 的 WAV（3 秒 440Hz 正弦），注册两条清单条目：

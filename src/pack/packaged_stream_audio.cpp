@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 jkgwj
+
 #include "pack/packaged_stream_audio.h"
 #include "core/audio_config.h"
 #include "LL_MOE_LOG.h"

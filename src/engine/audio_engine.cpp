@@ -1,4 +1,7 @@
-﻿#include "engine/audio_engine.h"
+﻿// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 jkgwj
+
+#include "engine/audio_engine.h"
 #include "engine/audio_command.h"
 #include "LL_MOE_LOG.h"
 #include "resource/audio_data_manager.h"

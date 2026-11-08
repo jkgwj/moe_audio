@@ -1,4 +1,7 @@
-﻿#include "data/sources/network_stream_audio.h"
+﻿// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 jkgwj
+
+#include "data/sources/network_stream_audio.h"
 #include <cstring>
 
 NetworkStreamAudio::NetworkStreamAudio() = default;

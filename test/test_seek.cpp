@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 jkgwj
+
 // test_seek.cpp — 随机跳转播放（seek）测试
 //
 // 验证 IStreamCursor 游标抽象 + SEEK 命令：

@@ -1,4 +1,7 @@
-﻿cmake_minimum_required(VERSION 3.26)
+﻿# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 jkgwj
+
+cmake_minimum_required(VERSION 3.26)
 set(PROJECT_NAME "moe_audio")
 # 防止安装到系统目录。
 set(CMAKE_INSTALL_PREFIX "${CMAKE_BINARY_DIR}" CACHE INTERNAL "")

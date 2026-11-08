@@ -1,3 +1,8 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 jkgwj
+ */
+
 #pragma once
 #include "data/playback_source.h"
 #include <SDL3/SDL_audio.h>

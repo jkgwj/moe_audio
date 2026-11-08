@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 jkgwj
+
 #include "engine/effect_chain.h"
 #include "LL_MOE_LOG.h"
 #include <chrono>

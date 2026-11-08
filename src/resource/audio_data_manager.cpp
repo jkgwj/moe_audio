@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 jkgwj
+
 #include "resource/audio_data_manager.h"
 #include "pack/pack_registry.h"
 #include "LL_MOE_LOG.h"

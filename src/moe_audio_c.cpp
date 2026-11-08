@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 jkgwj
+
 // moe_audio_c.cpp — C API 门面实现（全库唯一 extern "C" 收口）
 //
 // 全部函数为对 C++ 引擎的薄转发，无独立业务逻辑。守卫与校验仅做三件事：

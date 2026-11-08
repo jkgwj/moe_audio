@@ -1,4 +1,7 @@
-﻿#include "data/sources/file_stream_audio.h"
+﻿// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 jkgwj
+
+#include "data/sources/file_stream_audio.h"
 #include "LL_MOE_LOG.h"
 
 FileStreamAudio::FileStreamAudio(const std::string& file_path)

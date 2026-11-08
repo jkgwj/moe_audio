@@ -1,4 +1,9 @@
-﻿#pragma once
+﻿/*
+ * SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 jkgwj
+ */
+
+#pragma once
 
 // audio_api.h — 音频模块唯一公开入口
 // 上层代码只需 #include "audio_api.h" 即可使用全部音频功能

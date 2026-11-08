@@ -1,4 +1,9 @@
 /*
+ * SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 jkgwj
+ */
+
+/*
  * moe_audio_c.h — MoeAudio 引擎纯 C 门面（跨语言绑定入口）
  *
  * 本头文件必须保持纯 C 可编译（不出现任何 C++ 类型），供 JNI / C# /
@@ -232,6 +237,13 @@ MOE_AUDIO_API moe_audio_result moe_audio_get_channel_position_ms(int32_t channel
 /** 通道维度已播放时长（毫秒），语义同 moe_audio_get_time_ms。 */
 MOE_AUDIO_API moe_audio_result moe_audio_get_channel_time_ms(int32_t channel, int64_t* out_ms);
 MOE_AUDIO_API moe_audio_result moe_audio_get_channel_duration_ms(int32_t channel, int64_t* out_ms);
+
+/* ── 设备信息 ─────────────────────────────────────────────────── */
+
+/** 设备实际播放采样率(Hz)。init 成功后有效；设备未就绪返回 0。
+ *  资源在加载/打开时已重采样到该率，因此它也是所有通道的播放采样率。
+ *  该值在引擎构造期确定，之后只读。 */
+MOE_AUDIO_API moe_audio_result moe_audio_get_sample_rate(int32_t* out_hz);
 
 /* ── 键↔通道映射 ──────────────────────────────────────────────── */
 

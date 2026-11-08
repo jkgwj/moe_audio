@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 jkgwj
+
 // moe 封包格式适配器 — 全库唯一允许引用 MoePack 头文件与 libsodium 的编译单元
 //
 // 将 MoePack 的解包能力（MoeUnpack / MoeSharedStreamReader）适配到引擎的

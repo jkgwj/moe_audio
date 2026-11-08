@@ -1,4 +1,7 @@
-﻿# test/CMakeLists.txt — moe_audio 测试可执行文件
+﻿# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 jkgwj
+
+# test/CMakeLists.txt — moe_audio 测试可执行文件
 # 在根 CMakeLists.txt 中添加: add_subdirectory(test)
 
 set(TEST_NAME moe_audio_test)

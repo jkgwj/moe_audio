@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 jkgwj
+
 #include "data/playback/stream_playback_source.h"
 #include "data/playback/stream_prefetch_engine.h"
 #include "data/stream_audio_data.h"

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 jkgwj
+
 #include "engine/effects/fade_out_effect.h"
 #include <algorithm>
 

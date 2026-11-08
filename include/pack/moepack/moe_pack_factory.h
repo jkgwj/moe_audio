@@ -1,3 +1,8 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 jkgwj
+ */
+
 #pragma once
 #include "pack/pack_provider.h"
 #include <memory>

@@ -1,3 +1,8 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 jkgwj
+ */
+
 #pragma once
 #include <SDL3/SDL_audio.h>   // DEFAULT_FORMAT 需要 SDL_AudioFormat 类型
 
