@@ -3,53 +3,54 @@
  * Copyright (c) 2026 jkgwj
  */
 
- /*
-  * moe_audio_c.h — MoeAudio 引擎纯 C 门面（跨语言绑定入口）
-  *
-  * 本头文件必须保持纯 C 可编译（不出现任何 C++ 类型），供 JNI / C# /
-  * Rust / 任何具备 C FFI 能力的宿主语言消费。实现见 moe_audio_c.cpp，
-  * 全部函数为对 C++ 引擎的薄转发，无独立逻辑。
-  *
-  * ── 线程与异步契约 ──────────────────────────────────────────────
-  * 1. 异步命令组（play / stop / pause / resume / set_volume / set_loop）：
-  *    提交进引擎内部命令队列，由命令线程在 ~10ms 内执行。返回 MOE_AUDIO_OK
-  *    仅表示"已接受"，不表示"已开播"——立即查询状态可能仍为旧值。
-  * 2. 幂等语义：pause/resume（key 与 channel）为设定目标状态而非翻转，
-  *    重复提交同一目标不会产生状态反转；suspend/resume 同样幂等。
-  *    连续两次 pause 不会像 toggle 那样"暂停又恢复"。
-  * 3. 同步执行组：通道走带（play_on_channel/stop_channel/...）、音效、
-  *    回调注册、postmix、全部查询——在调用者线程立即生效。
-  * 4. 查询（is_playing/get_state/get_time_ms/get_position_ms 等）同步返回
-  *    引擎原子快照。get_position_ms 的 key 维度需先查通道，seek 期间可能
-  *    短暂等待；UI 高频查询请用通道维度。
-  * 5. moe_audio_update：仅允许固定单线程周期调用（驱动资源淘汰计时器）。
-  *    生命周期操作（init/free/suspend/resume）进行中时跳拍返回 OK；
-  *    计时器到期后由库内部命令线程执行淘汰（延迟 ≤10ms）。
-  * 6. 同步回调（add_sync_callback 注册的 fn）在 SDL 音频回调线程触发：
-  *    实现内禁止阻塞、加锁、磁盘/网络 IO 与一切设备级/生命周期函数
-  *    （后者会返回 MOE_AUDIO_ERR_WRONG_THREAD）。重活必须转交宿主线程。
-  *    违约后果：优先级反转 → 回调超时 → 输出欠载爆音 → 音频设备丢失。
-  * 7. suspend/resume：任意线程可调（音频线程除外，返回 WRONG_THREAD），
-  *    供操作系统生命周期使用（Android onPause / 音频焦点丢失）。
-  *
-  * ── 其他约定 ───────────────────────────────────────────────────
-  * - 键为 UTF-8、NUL 结尾字符串；NULL 与空串被拒绝（INVALID_ARGUMENT）。
-  * - 键在清单中写数字等价于其十进制字符串（"key": 2 等价 "key": "2"）。
-  * - moe_audio_free 之后仅允许 init / free / suspend / resume /
-  *   get_last_error / get_version / is_suspended；其余调用返回
-  *   MOE_AUDIO_ERR_NOT_INITIALIZED。
-  * - 失败细节通过 moe_audio_get_last_error() 获取（线程局部）。
-  */
-
 #pragma once
-#include <stdint.h>   /* int32_t / int64_t / uint64_t */
-#include <stdbool.h>  /* bool */
-#include <stddef.h>   /* size_t */
-  /* 导出宏：
-   *   MOE_AUDIO_STATIC  —— 静态库消费：无修饰
-   *   MOE_AUDIO_EXPORTS —— 仅构建库时定义（由 CMake PRIVATE 注入）：导出
-   *   其余（Windows）    —— dllimport
-   */
+
+#include <stdint.h>   // int32_t / int64_t / uint64_t
+#include <stdbool.h>  // bool
+#include <stddef.h>   // size_t
+
+/**
+ * @file moe_audio_c.h
+ * @brief MoeAudio 引擎的纯 C 接口（跨语言绑定入口）。
+ *
+ * 本头文件必须保持纯 C 可编译（不出现任何 C++ 类型），供 JNI、C#、Rust
+ * 或任何具备 C FFI 能力的宿主语言使用。实现见 moe_audio_c.cpp，全部函数
+ * 转发到 C++ 引擎，无独立逻辑。
+ *
+ * ======== 线程与异步约定 ========
+ * 1. 异步命令组（play / stop / pause / resume / set_volume / set_loop）：
+ *    提交到引擎内部命令队列，由命令线程在约 10ms 内执行。返回 MOE_AUDIO_OK
+ *    仅表示“已接受”，不表示“已开始播放”；立即查询状态可能仍是旧值。
+ * 2. 幂等语义：pause/resume（key 与 channel）设定目标状态而非翻转，
+ *    重复提交同一目标不会产生状态反转；suspend/resume 同样幂等。
+ *    连续两次 pause 不会像 toggle 那样“暂停又恢复”。
+ * 3. 同步执行组：通道播放控制（play_on_channel/stop_channel/等）、音效、
+ *    回调注册、postmix、全部查询——在调用者线程立即生效。
+ * 4. 查询（is_playing/get_state/get_time_ms/get_position_ms 等）同步返回
+ *    引擎原子快照。key 维度的 get_position_ms 需先查通道，seek 期间可能
+ *    短暂等待；UI 高频查询请使用通道维度。
+ * 5. moe_audio_update：仅允许固定单线程周期调用（驱动资源淘汰计时器）。
+ *    生命周期操作（init/free/suspend/resume）进行中时跳过本次调用并返回 OK；
+ *    计时器到期后由库内部命令线程执行淘汰（延迟不超过 10ms）。
+ * 6. 同步回调（add_sync_callback 注册的 fn）在【音频线程】触发：
+ *    回调内禁止阻塞、加锁、磁盘或网络 I/O，以及一切设备级/生命周期函数
+ *    （后者会返回 MOE_AUDIO_ERR_WRONG_THREAD）。耗时操作必须转交宿主线程。
+ *    违反这些约束会导致优先级反转、回调超时、输出欠载爆音，最终丢失音频设备。
+ * 7. suspend/resume：任意线程可调用（【音频线程】除外，返回 WRONG_THREAD），
+ *    供操作系统生命周期使用（Android onPause、音频焦点丢失）。
+ *
+ * ======== 其他约定 ========
+ * - 键为 UTF-8、以 NUL 结尾的字符串；NULL 与空串被拒绝（INVALID_ARGUMENT）。
+ * - 键在清单中写数字等价于其十进制字符串（"key": 2 等价 "key": "2"）。
+ * - moe_audio_free 之后仅允许 init / free / suspend / resume /
+ *   get_last_error / get_version / is_suspended；其余调用返回
+ *   MOE_AUDIO_ERR_NOT_INITIALIZED。
+ * - 失败细节通过 moe_audio_get_last_error() 获取（线程局部）。
+ */
+// ======== 导出宏 ========
+// MOE_AUDIO_STATIC：使用静态库时定义，无修饰。
+// MOE_AUDIO_EXPORTS：仅构建库时定义（由 CMake 以 PRIVATE 注入），表示导出。
+// 其余情况（Windows 下的使用方）：自动使用 dllimport。
 #if defined(MOE_AUDIO_STATIC)
 #  define MOE_AUDIO_API
 #elif defined(MOE_AUDIO_EXPORTS)
@@ -63,7 +64,7 @@
 #else
 #  define MOE_AUDIO_API
 #endif
-   /* 版本 */
+// ======== 版本 ========
 #define MOE_AUDIO_VERSION_MAJOR 1
 #define MOE_AUDIO_VERSION_MINOR 0
 #define MOE_AUDIO_VERSION_PATCH 0
@@ -71,44 +72,44 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-    /* ── 基础枚举（显式值，构成 ABI 契约）────────────────────────── */
+    // ======== 基础枚举（显式值，构成 ABI 约定） ========
     /**
      * @brief 接口操作返回结果码
      * 失败详情可通过 moe_audio_get_last_error() 获取；异步接口返回 OK 仅代表命令入队成功。
      */
     typedef enum MOE_AUDIO_RESULT {
-        MOE_AUDIO_OK = 0,                 /**< 成功（异步组：命令已接受） */
-        MOE_AUDIO_ERR_NOT_INITIALIZED,    /**< 引擎未初始化或已经释放 */
-        MOE_AUDIO_ERR_INVALID_ARGUMENT,   /**< 参数非法（空指针、空key、通道越界等） */
-        MOE_AUDIO_ERR_KEY_NOT_FOUND,      /**< 指定资源key未在清单中注册 */
-        MOE_AUDIO_ERR_NOT_PLAYING,        /**< 目标key不在任意通道播放，无法附加音效 */
-        MOE_AUDIO_ERR_WRONG_THREAD,       /**< 在禁止线程（音频回调线程）调用受限接口 */
-        MOE_AUDIO_ERR_FX_QUEUE_FULL,      /**< 音效提交队列已满，背压限制 */
-        MOE_AUDIO_ERR_FAILED              /**< 通用未知失败 */
+        MOE_AUDIO_OK = 0,                 ///< 成功（异步组：命令已接受）
+        MOE_AUDIO_ERR_NOT_INITIALIZED,    ///< 引擎未初始化或已经释放
+        MOE_AUDIO_ERR_INVALID_ARGUMENT,   ///< 参数非法（空指针、空键、通道越界等）
+        MOE_AUDIO_ERR_KEY_NOT_FOUND,      ///< 指定的资源键未在清单中注册
+        MOE_AUDIO_ERR_NOT_PLAYING,        ///< 目标键不在任何通道播放，无法附加音效
+        MOE_AUDIO_ERR_WRONG_THREAD,       ///< 在【音频线程】调用了受限接口
+        MOE_AUDIO_ERR_FX_QUEUE_FULL,      ///< 音效提交队列已满
+        MOE_AUDIO_ERR_FAILED              ///< 通用未知失败
     } moe_audio_result;
 
     /**
      * @brief 音频资源播放状态枚举，与底层C++引擎状态一一映射
      */
     typedef enum MOE_AUDIO_STATE {
-        MOE_AUDIO_STATE_NOT_LOADED = 0,   /**< 资源未加载、未注册 */
-        MOE_AUDIO_STATE_PLAYING,          /**< 正在播放 */
-        MOE_AUDIO_STATE_PAUSED,           /**< 已暂停，播放进度保留 */
-        MOE_AUDIO_STATE_STOPED,           /**< 已停止，播放进度复位归零 */
-        MOE_AUDIO_STATE_COMPLETED,        /**< 播放正常结束 */
-        MOE_AUDIO_STATE_ERROR             /**< 播放异常出错 */
+        MOE_AUDIO_STATE_NOT_LOADED = 0,   ///< 资源未加载或未注册
+        MOE_AUDIO_STATE_PLAYING,          ///< 正在播放
+        MOE_AUDIO_STATE_PAUSED,           ///< 已暂停，播放进度保留
+        MOE_AUDIO_STATE_STOPED,           ///< 已停止，播放进度复位归零
+        MOE_AUDIO_STATE_COMPLETED,        ///< 播放正常结束
+        MOE_AUDIO_STATE_ERROR             ///< 播放异常
     } MOE_AUDIO_STATE;
 
     /**
      * @brief 通用同步回调函数类型
-     * 回调运行于SDL音频线程，禁止阻塞、锁、IO、生命周期接口；耗时逻辑抛给宿主主线程。
+     * 回调运行于【音频线程】，禁止阻塞、加锁、I/O 及生命周期接口；耗时操作转交宿主线程。
      * @param user_data 用户自定义上下文指针
      */
     typedef void (*moe_audio_callback)(void* user_data);
 
     /**
      * @brief 混音后DSP全局后处理回调类型，硬件输出前原地修改音频缓冲
-     * 回调运行于SDL音频线程，遵守音频回调线程约束，不可执行阻塞操作。
+     * 回调运行于【音频线程】，必须遵守音频线程约束，不可执行阻塞操作。
      * @param buffer F32交织格式音频缓冲
      * @param frames 当前帧数量
      * @param channels 声道数
@@ -119,11 +120,11 @@ extern "C" {
         int channels, int sample_rate,
         void* user_data);
 
-    /* ── 生命周期 ─────────────────────────────────────────────────── */
+    // ======== 生命周期 ========
     /**
      * @brief 初始化音频引擎并加载资源清单
      * 执行流程：解析资源清单 → 初始化音频后端 → 构造命令队列与通道管理器。
-     * @param manifest_path 资源清单文件绝对路径（文件系统路径）
+     * @param manifest_path 资源清单文件路径（相对路径相对于进程工作目录）
      * @param unpack_key 封包解密口令，无加密封包传入NULL；解密语义由清单pack字段决定
      * @return 操作结果码，重复调用会返回失败，释放后方可再次初始化
      */
@@ -139,7 +140,7 @@ extern "C" {
 
     /**
      * @brief 驱动引擎定时任务，主要用于资源淘汰、超时回收
-     * 需要外部固定单线程周期性调用；生命周期操作期间会跳过本次tick并返回OK，不阻塞。
+     * 需要外部固定单线程周期性调用；生命周期操作期间会跳过本次调用并返回 OK，不阻塞。
      * @param delta_ms 距离上一次update的时间间隔，单位毫秒
      * @return 操作结果码
      */
@@ -148,7 +149,7 @@ extern "C" {
     /**
      * @brief 全局引擎挂起接口（系统级暂停）
      * 暂停音频设备输出，所有通道状态冻结、时间停止；区别于单资源pause，不修改资源播放标记。
-     * 幂等，适合Android onPause、音频焦点丢失场景；禁止在音频回调线程调用。
+     * 幂等，适合 Android onPause 或音频焦点丢失场景；禁止在【音频线程】调用。
      * @return 操作结果码
      */
     MOE_AUDIO_API moe_audio_result moe_audio_suspend_all(void);
@@ -166,7 +167,7 @@ extern "C" {
      */
     MOE_AUDIO_API bool moe_audio_is_suspended(void);
 
-    /* ── 走带控制（key 维度；play/stop/pause/resume 异步命令）───────── */
+    // ======== 播放控制（key 维度；play/stop/pause/resume 为异步命令） ========
     /**
      * @brief 通过资源key播放音频，引擎自动分配空闲通道
      * 异步入队，返回OK仅表示命令接收；-1代表无限循环，正数为循环播放次数。
@@ -177,8 +178,9 @@ extern "C" {
     MOE_AUDIO_API moe_audio_result moe_audio_play(const char* key, int32_t loop_count);
 
     /**
-     * @brief 停止该key绑定的全部播放通道，播放进度复位
-     * 异步命令，会将该key所有实例全部停止。
+     * @brief 停止该键当前匹配到的第一个播放通道，播放进度复位
+     * 异步命令。同一键可能同时存在于多个通道，本接口只停止最先找到的一个；
+     * 需要停止全部通道时请按通道号逐个调用 moe_audio_stop_channel。
      * @param key 资源唯一标识UTF-8字符串
      * @return 操作结果码
      */
@@ -219,10 +221,10 @@ extern "C" {
      */
     MOE_AUDIO_API moe_audio_result moe_audio_seek(const char* key, int64_t ms);
 
-    /* ── 走带控制（通道维度；同步执行于调用者线程，混音主接口）────── */
+    // ======== 播放控制（通道维度；在调用者线程同步执行） ========
     /**
-     * @brief 指定固定通道播放资源，同步执行
-     * 通道范围0~31；通道占用时遵循引擎抢占策略。
+     * @brief 在指定通道播放资源，同步执行
+     * 通道范围 0~31；通道已有内容时会被本资源覆盖（同一通道只保留一个播放源）。
      * @param key 资源唯一标识UTF-8字符串
      * @param channel 目标通道编号 0~31
      * @param loop_count 循环次数，-1无限循环
@@ -277,9 +279,9 @@ extern "C" {
      */
     MOE_AUDIO_API moe_audio_result moe_audio_seek_channel(int32_t channel, int64_t ms);
 
-    /* ── 参数与查询（key 维度；查询同步）──────────────────────────── */
+    // ======== 参数与查询（key 维度；查询同步） ========
     /**
-     * @brief 设置key对应轨道音量，范围0.0~1.0，异步命令
+     * @brief 设置key对应通道音量，范围0.0~1.0，异步命令
      * 音量属于通道持久属性，stop不重置，仅clear_channel或者引擎释放时恢复默认0.7。
      * @param key 资源唯一标识UTF-8字符串
      * @param volume 目标音量 [0.0,1.0]
@@ -288,7 +290,7 @@ extern "C" {
     MOE_AUDIO_API moe_audio_result moe_audio_set_volume(const char* key, float volume);
 
     /**
-     * @brief 读取key当前绑定轨道的音量值，同步查询
+     * @brief 读取key当前绑定通道的音量值，同步查询
      * @param key 资源唯一标识UTF-8字符串
      * @param out 输出音量浮点指针
      * @return 操作结果码
@@ -350,14 +352,14 @@ extern "C" {
     MOE_AUDIO_API moe_audio_result moe_audio_get_position(const char* key, uint64_t* out_frames);
 
     /**
-     * @brief 获取本轮循环内播放位置毫秒数，循环播放会回绕；区别于累计get_time_ms
+     * @brief 获取当前循环轮次内播放位置毫秒数，循环播放会回绕；区别于累计get_time_ms
      * @param key 资源唯一标识UTF-8字符串
-     * @param out_ms 输出本轮位置指针
+     * @param out_ms 输出当前轮次内的位置指针
      * @return 操作结果码
      */
     MOE_AUDIO_API moe_audio_result moe_audio_get_position_ms(const char* key, int64_t* out_ms);
 
-    /* ── 参数与查询（通道维度）────────────────────────────────────── */
+    // ======== 参数与查询（通道维度） ========
     /**
      * @brief 设置指定通道音量 [0.0,1.0]
      * @param channel 目标通道编号
@@ -405,9 +407,9 @@ extern "C" {
     MOE_AUDIO_API moe_audio_result moe_audio_get_channel_position(int32_t channel, uint64_t* out_frames);
 
     /**
-     * @brief 通道维度本轮播放位置（毫秒），原子读无锁，适合UI高频轮询
+     * @brief 通道维度当前轮次播放位置（毫秒），原子读无锁，适合UI高频轮询
      * @param channel 目标通道编号
-     * @param out_ms 本轮位置输出指针
+     * @param out_ms 当前轮次位置输出指针
      * @return 操作结果码
      */
     MOE_AUDIO_API moe_audio_result moe_audio_get_channel_position_ms(int32_t channel, int64_t* out_ms);
@@ -428,7 +430,7 @@ extern "C" {
      */
     MOE_AUDIO_API moe_audio_result moe_audio_get_channel_duration_ms(int32_t channel, int64_t* out_ms);
 
-    /* ── 设备信息 ─────────────────────────────────────────────────── */
+    // ======== 设备信息 ========
     /**
      * @brief 获取音频设备实际采样率，引擎初始化后固定不变
      * 所有资源加载后都会重采样到此采样率；未初始化返回0。
@@ -437,7 +439,7 @@ extern "C" {
      */
     MOE_AUDIO_API moe_audio_result moe_audio_get_sample_rate(int32_t* out_hz);
 
-    /* ── 键↔通道映射 ──────────────────────────────────────────────── */
+    // ======== 键与通道映射 ========
     /**
      * @brief 查询key当前绑定的通道编号，不在播放则输出-1
      * @param key 资源唯一标识UTF-8字符串
@@ -458,11 +460,11 @@ extern "C" {
     MOE_AUDIO_API moe_audio_result moe_audio_get_key_of_channel(int32_t channel,
         char* buf, size_t buf_size);
 
-    /* ── 音效（key 维度；要求该键正在播放，否则 NOT_PLAYING）─────────
-     * 生效时机：立即返回，变更最迟在下一个音频缓冲边界生效（10~50ms），
-     * 所有变更按提交总序应用，无交错丢失（clear 后紧跟的 add 不会误清）。
-     * 队列满：非音频线程经短背压后返回 FX_QUEUE_FULL；音频线程内为尽力而为
-     * （丢弃并记日志）。链上同时存活上限 128 个音效，超出丢弃。 */
+    // ======== 音效（key 维度；要求该键正在播放，否则 NOT_PLAYING） ========
+    // 生效时机：立即返回，变更最迟在下一个音频缓冲边界生效（10~50ms）。
+    // 所有变更按提交顺序应用，不会交错丢失（clear 后紧跟的 add 不会误清）。
+    // 队列满：非音频线程短暂重试后返回 FX_QUEUE_FULL；音频线程内为尽力而为
+    // （丢弃并记录日志）。链上同时存活的音效上限为 128 个，超出后丢弃。
      /**
       * @brief 为key添加回声音效
       * @param key 资源唯一标识UTF-8字符串
@@ -521,9 +523,9 @@ extern "C" {
      */
     MOE_AUDIO_API moe_audio_result moe_audio_fx_clear(const char* key);
 
-    /* ── 音效（全局混音后；作用于所有通道）───────────────────────────
-     * 时序同上；另注：全局链仅在音频设备运行时排空应用——挂起/无活跃通道
-     * 期间提交的全局音效操作停环等待，恢复后按序生效。 */
+    // ======== 音效（全局混音后；作用于所有通道） ========
+    // 生效时机同上。注意：全局链只在音频设备运行时应用操作；挂起或无活跃通道
+    // 期间提交的操作会留在操作环中等待，恢复后按顺序生效。
      /**
       * @brief 添加全局回声，作用于全部通道混音结果
       * @param delay_ms 回声延迟时间（ms）
@@ -573,7 +575,7 @@ extern "C" {
      */
     MOE_AUDIO_API moe_audio_result moe_audio_fx_global_clear(void);
 
-    /* ── 音效（通道维度；通道未在播时音效保留，下次播放生效）───────── */
+    // ======== 音效（通道维度；通道未播放时音效保留，下次播放生效） ========
     /**
      * @brief 向指定通道添加回声音效
      * @param channel 目标通道编号
@@ -634,7 +636,7 @@ extern "C" {
      */
     MOE_AUDIO_API moe_audio_result moe_audio_fx_clear_channel(int32_t channel);
 
-    /* ── 自定义 DSP（混音后、输出硬件前）───────────────────────────── */
+    // ======== 自定义 DSP（混音后、输出硬件前） ========
     /**
      * @brief 设置全局postmix后处理回调，NULL则清除原有回调
      * 回调运行于音频线程；回调内部允许提交fx音效接口，零锁提交。
@@ -651,11 +653,11 @@ extern "C" {
      */
     MOE_AUDIO_API moe_audio_result moe_audio_clear_postmix_handler(void);
 
-    /* ── 同步回调 ─────────────────────────────────────────────────── */
+    // ======== 同步回调 ========
     /**
      * @brief 为key注册时间点同步回调
      * ms>=0：播放到达该毫秒位置触发；ms<0：播放停止/播放结束触发。
-     * 回调运行在SDL音频线程，遵守线程约束；回调内调用fx接口合法。
+     * 回调运行在【音频线程】，必须遵守线程约束；回调内调用 fx 接口是允许的。
      * @param key 资源唯一标识UTF-8字符串
      * @param ms 触发时间点（ms），负数代表结束回调
      * @param fn 回调函数指针
@@ -673,7 +675,7 @@ extern "C" {
      */
     MOE_AUDIO_API moe_audio_result moe_audio_clear_sync_callbacks(const char* key);
 
-    /* ── 错误与版本 ───────────────────────────────────────────────── */
+    // ======== 错误与版本 ========
     /**
      * @brief 获取当前线程上一次失败的错误描述字符串
      * 线程局部存储；成功调用不会覆盖旧错误；返回指针永久非NULL。

@@ -14,7 +14,7 @@ FileStreamAudio::~FileStreamAudio() {
 
 bool FileStreamAudio::open(int target_rate) {
     // target_rate 非 0 时解码器内部重采样到该率（帧口径统一为输出率，
-    // total_frames/seek/position 均按输出率帧，见 miniaudio ma_decoder 契约）
+    // total_frames/seek/position 均按输出采样率的帧计算，与 miniaudio 解码器的格式约定一致）
     ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, target_rate);
 
     ma_result result = ma_decoder_init_file(file_path_.c_str(), &config, &decoder_);

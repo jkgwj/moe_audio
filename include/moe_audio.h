@@ -7,6 +7,11 @@
 #include "audio_api.h"
 #include "pack/pack_provider.h"
 
+/**
+ * @file moe_audio.h
+ * @brief 音频模块入口：初始化、资源清单加载、封包格式注册与统一释放。
+ */
+
 // ========================================================================
 // MoeAudio — 音频模块全局入口类
 //
@@ -22,10 +27,12 @@ public:
      * @brief 初始化整个音频模块
      * 执行流程：注册内置封包适配器 → 加载音频资源清单 →
      *          创建音频引擎与数据管理器 → 组件依赖注入
-     * @param data_path 音频资源清单 audio_manifest.json 绝对路径
+     * @param data_path 音频资源清单 audio_manifest.json 路径
      * @param unpack_key 资源解包口令，可选参数，默认为空；
      *        语义由对应封包格式的 provider 定义
      * @return 音频引擎实例指针，供外部调用接口
+     * @note 调用前须完成日志初始化（LL_MOE_LOG::LL_MOE_Init，进程内一次）
+     *       与 SDL_Init(SDL_INIT_AUDIO)。
      */
     static AudioEngine* Init(std::string data_path, std::string unpack_key = "");
 

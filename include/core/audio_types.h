@@ -35,12 +35,12 @@ using AudioKey = int;
  * 标识音频资源/播放通道当前所处工作状态
  */
 enum class MOE_AudioState {
-    NotLoaded,  // 资源未加载：引擎缓存与通道中均无该音频数据
-    Playing,    // 正常播放中
-    Paused,     // 已暂停：播放进度保留，可继续播放
-    Stoped,     // 已停止：播放进度重置至起始位置
-    Completed,  // 播放完成：音频播放至末尾，进度保留
-    Error       // 异常状态：加载/解码/播放出现错误
+    NotLoaded,  ///< 资源未加载：引擎缓存与通道中均无该音频数据
+    Playing,    ///< 正常播放中
+    Paused,     ///< 已暂停：播放进度保留，可继续播放
+    Stoped,     ///< 已停止：播放进度重置至起始位置
+    Completed,  ///< 播放完成：音频播放至末尾，进度保留
+    Error       ///< 异常状态：加载/解码/播放出现错误
 };
 
 // ========================================================================
@@ -50,8 +50,8 @@ enum class MOE_AudioState {
 // 通过成员 ms 的正负区分类型：大于等于 0 为定时回调，小于 0 为结束回调。
 // ========================================================================
 struct _AudioSyncfunc {
-    int ms = 0;                      // 触发时间(毫秒)，>=0 定时回调，<0 播放结束回调
-    std::function<void()> call_back; // 回调执行函数
+    int ms = 0;                      ///< 触发时间(毫秒)：>=0 为定时回调，<0 为播放结束回调
+    std::function<void()> call_back; ///< 回调执行函数
 
     /**
      * @brief 默认构造函数
@@ -71,12 +71,12 @@ struct _AudioSyncfunc {
 // ========================================================================
 // MOE_AudioInfo — 音频附加信息结构体
 //
-// 挂载在 AudioBase 上的扩展数据，包含播放抢占标记、同步回调队列，
-// 提供快捷接口添加回调、设置抢占属性。
+// 挂载在 AudioBase 上的扩展数据，包含同步回调队列与预留的播放抢占标记。
+// 注意：当前引擎未读取 is_cover；指定通道播放始终覆盖该通道原有内容。
 // ========================================================================
 struct MOE_AudioInfo {
-    bool is_cover = false;                       // 抢占标记：true 新播放可打断同通道旧音频
-    std::queue<_AudioSyncfunc> sync_func_queue;  // 同步回调任务队列
+    bool is_cover = false;                       ///< 预留的抢占标记，当前引擎未读取
+    std::queue<_AudioSyncfunc> sync_func_queue;  ///< 同步回调任务队列
 
     /**
      * @brief 向回调队列添加一条同步回调
@@ -88,8 +88,8 @@ struct MOE_AudioInfo {
     }
 
     /**
-     * @brief 设置音频抢占属性
-     * @param val true 允许新播放打断当前音频，false 禁止打断
+     * @brief 设置预留的抢占标记（当前引擎未读取）
+     * @param val 标记值，仅记录，不影响播放行为
      */
     void set_can_cover(bool val) {
         is_cover = val;

@@ -13,7 +13,7 @@
 //
 // 数据不会一次性全量载入内存，按需从外部数据源逐块读取。
 // 支持磁盘文件、网络流、实时生成音频等场景；每次播放通过 clone()
-// 创建独立实例，每个实例拥有专属读写位置与状态。
+// 创建独立实例，每个实例拥有独立的读写位置与状态。
 // 接口约定：read_frames 会忽略 start_frame 参数，始终从当前流位置顺序读取。
 // ========================================================================
 class StreamAudioData : public IStreamCursor {
@@ -59,13 +59,16 @@ public:
     uint64_t read_frames(void* buffer, uint64_t frame_count,
         uint64_t start_frame = 0) override = 0;
 
-    // ── IStreamCursor 三件套：委托现有顺序读 / seek / 位置 ──
+    // ======== IStreamCursor 的三个接口：委托顺序读 / seek / 位置 ========
+    /** @brief 顺序读取帧，转发到 read_frames（流式源忽略起始帧参数） */
     uint64_t read_next(void* buffer, uint64_t frame_count) override {
         return read_frames(buffer, frame_count, 0);  // 流式忽略 start_frame，等价顺序读
     }
+    /** @brief 跳转游标，转发到 seek_frame；返回是否成功 */
     bool seek(uint64_t frame) override {
         return seek_frame(frame) == 0;
     }
+    /** @brief 当前读取帧位置 */
     uint64_t position() const override {
         return current_frame_.load();
     }
@@ -88,5 +91,5 @@ public:
     virtual std::unique_ptr<StreamAudioData> clone() const = 0;
 
 protected:
-    std::atomic<uint64_t> current_frame_{ 0 };  // 当前读取帧位置（原子变量，保证多线程安全）
+    std::atomic<uint64_t> current_frame_{ 0 };  ///< 当前读取帧位置（原子变量）
 };

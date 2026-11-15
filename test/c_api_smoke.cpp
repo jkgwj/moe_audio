@@ -4,14 +4,14 @@
 /*
  * c_api_smoke.cpp — C API 冒烟测试
  *
- * 验证 moe_audio_c.h 的 C API 门面（经 extern "C" 从 C++ 调用）：
+ * 验证 moe_audio_c.h 的 C API 接口层（经 extern "C" 从 C++ 调用）：
  *   1. 基本播放流程（清单加载、播放、音效、回调、淡出）；
  *   2. 旧清单写法别名键（key=1）实播闭环；
  *   3. pause/resume 幂等语义（双击不反转）；
  *   4. suspend/resume：时间冻结与恢复（含幂等）；
- *   5. 音频线程门禁（同步回调内调 suspend_all 返回 WRONG_THREAD）；
+ *   5. 音频线程调用检查（同步回调内调用 suspend_all 返回 WRONG_THREAD）；
  *   6. 资源淘汰实跑（update 快进驱动）；
- *   7. Free 契约与释放后守卫。
+ *   7. Free 的约定与释放后的守卫。
  *
  * 节奏说明：每个动作后留 3 秒聆听缓冲并打印 [听感] 提示，测试可全程
  * 用耳朵跟听（总时长约 35 秒）。日志直接使用 LL_MOE_LOG（与 test_seek 一致）。
@@ -46,8 +46,8 @@ static int g_sync_cb_count = 0;
         SDL_Delay(ms);                                                \
     } while (0)
 
-/* 同步回调：在 SDL 音频线程触发。按契约只做轻量操作：
- * 1) 计数；2) 调 suspend_all 验证 WRONG_THREAD 门禁（结构性拒绝，非崩溃）。
+/* 同步回调：在【音频线程】触发。按约定只做轻量操作：
+ * 1. 计数；2. 调用 suspend_all，验证 WRONG_THREAD 检查（结构性拒绝，不是崩溃）。
  * 注册于播放前（引擎在 Play 时将回调绑定进通道），在已播 1000ms 时触发。 */
 static void sync_cb(void* user_data) {
     (void)user_data;
@@ -68,7 +68,7 @@ static int wait_state(const char* key, MOE_AUDIO_STATE expect, int timeout_ms) {
 
 int main(void) {
     SetConsoleOutputCP(65001);
-    /* ── 启动（与 test_effect 对齐：日志 → SDL → 引擎）── */
+    /* ======== 启动（与 test_effect 对齐：日志 → SDL → 引擎） ======== */
     LL_M::LL_MOE_LOG::LL_MOE_Init();
     LL_MOE_INFO("===== moe_audio_c 冒烟测试 (版本 {}.{}.{}) =====",
                 (moe_audio_get_version() >> 16) & 0xFF,
@@ -79,7 +79,7 @@ int main(void) {
         return 1;
     }
 
-    /* ── 1. 初始化与参数校验 ── */
+    /* ======== 1. 初始化与参数校验 ======== */
     CHECK(moe_audio_init(NULL, NULL) == MOE_AUDIO_ERR_INVALID_ARGUMENT,
           "init(NULL) 返回 INVALID_ARGUMENT");
     CHECK(moe_audio_init("res/audio_manifest.json", "bleach") == MOE_AUDIO_OK,
@@ -96,9 +96,9 @@ int main(void) {
     CHECK(moe_audio_play("999", 1) == MOE_AUDIO_ERR_KEY_NOT_FOUND,
           "未注册键返回 KEY_NOT_FOUND");
 
-    /* ── 2. 播放基线：正常音质、无处理 ──
+    /* ======== 2. 播放基线：正常音质、无处理 ========
      * 同步回调须先于 play 注册（引擎在 Play 时绑定进通道），
-     * 已播 1000ms 时在音频线程触发并命中 WRONG_THREAD 门禁。 */
+     * 已播放 1000ms 时在音频线程触发，应命中 WRONG_THREAD 检查。 */
     CHECK(moe_audio_add_sync_callback("2", 1000, sync_cb, NULL) == MOE_AUDIO_OK,
           "注册 C 同步回调成功（Play 前绑定）");
     CHECK(moe_audio_play("2", -1) == MOE_AUDIO_OK, "play(\"2\") 提交成功");
@@ -110,35 +110,35 @@ int main(void) {
     }
     LISTEN(3000, "基线独奏——记住这个干声（默认音量 0.7）");
 
-    /* ── 3. 双通道混音：别名键 "1" 上通道 5 ── */
+    /* ======== 3. 双通道混音：别名键 "1" 上通道 5 ======== */
     CHECK(moe_audio_play_on_channel("1", 5, -1) == MOE_AUDIO_OK,
           "play_on_channel(\"1\") 旧写法别名键提交成功");
     CHECK(moe_audio_get_channel_state(5) == MOE_AUDIO_STATE_PLAYING,
           "通道 5（别名键 \"1\"）在播——旧清单写法实播闭环");
     LISTEN(3000, "两路叠加——混音并发");
 
-    /* ── 4. 通道级独立停止 ── */
+    /* ======== 4. 通道级独立停止 ======== */
     CHECK(moe_audio_stop_channel(5) == MOE_AUDIO_OK, "停止通道 5");
     CHECK(moe_audio_get_channel_state(5) == MOE_AUDIO_STATE_STOPED,
           "通道 5 已停止");
     LISTEN(3000, "叠加的一路消失，只剩基线");
 
-    /* ── 5. 回声音效 ── */
+    /* ======== 5. 回声音效 ======== */
     CHECK(moe_audio_fx_add_echo("2", 300.0f, 0.4f) == MOE_AUDIO_OK,
           "fx_add_echo 成功");
     CHECK(moe_audio_fx_add_echo("888", 300.0f, 0.4f) == MOE_AUDIO_ERR_NOT_PLAYING,
           "对未播键加音效返回 NOT_PLAYING");
     LISTEN(3000, "回声效果——300ms 延迟、40% 衰减");
 
-    /* ── 6. 清除音效 ── */
+    /* ======== 6. 清除音效 ======== */
     CHECK(moe_audio_fx_clear("2") == MOE_AUDIO_OK, "清除音效成功");
     LISTEN(3000, "回声消失，回到干声");
 
-    /* ── 6.5 音效并发压测与总序回归 ──
-     * 排空-应用模型（EffectChain v6.1）的修复验证：
-     * a) 播放中主线程高频 add/clear 交错——旧实现为裸 vector 跨线程
-     *    竞争（未定义行为），现在必须不崩溃、播放不中断、无队列错误；
-     * b) clear 后 <1ms 内紧跟 add（模拟切场景时序）——按提交总序生效。 */
+    /* ======== 6.5 音效并发压测与提交顺序验证 ========
+     * 排空-应用模型的并发验证：
+     * a) 播放中主线程高频 add/clear 交错：链状态必须不崩溃、播放不中断、
+     *    无队列错误（不得对音效列表进行跨线程裸访问）；
+     * b) clear 后 <1ms 内紧跟 add（模拟切换场景的时序），两者按提交顺序生效。 */
     {
         int fails_before = g_failures;
         for (int i = 0; i < 100; ++i) {
@@ -165,7 +165,7 @@ int main(void) {
         LISTEN(3000, "压测与总序段结束——干声 3 秒");
     }
 
-    /* ── 7. 幂等暂停：连续两次 pause 不得反转 ── */
+    /* ======== 7. 幂等暂停：连续两次 pause 不得反转 ======== */
     CHECK(moe_audio_pause("2") == MOE_AUDIO_OK, "pause 第一次提交");
     CHECK(moe_audio_pause("2") == MOE_AUDIO_OK, "pause 第二次提交（间隔 < 命令周期）");
     CHECK(wait_state("2", MOE_AUDIO_STATE_PAUSED, 2000),
@@ -174,12 +174,12 @@ int main(void) {
     CHECK(moe_audio_get_state("2") == MOE_AUDIO_STATE_PAUSED,
           "聆听期间保持暂停");
 
-    /* ── 8. 恢复播放 ── */
+    /* ======== 8. 恢复播放 ======== */
     CHECK(moe_audio_resume("2") == MOE_AUDIO_OK, "resume 提交");
     CHECK(wait_state("2", MOE_AUDIO_STATE_PLAYING, 2000), "resume 后恢复播放");
     LISTEN(3000, "音乐从暂停点继续");
 
-    /* ── 9. 系统级挂起：设备停表，状态不迁移 ── */
+    /* ======== 9. 系统级挂起：设备暂停，状态不迁移 ======== */
     {
         int64_t t0 = 0, t1 = 0;
         int64_t p0 = 0, p1 = 0;
@@ -196,7 +196,7 @@ int main(void) {
         CHECK(moe_audio_suspend_all() == MOE_AUDIO_OK, "重复 suspend_all 幂等");
     }
 
-    /* ── 10. 系统级恢复 ── */
+    /* ======== 10. 系统级恢复 ======== */
     {
         int64_t t1 = 0, t2 = 0;
         int64_t p1 = 0, p2 = 0;
@@ -212,7 +212,7 @@ int main(void) {
         CHECK(p2 > p1, "resume_all 后 position_ms 重新前进");
     }
 
-    /* ── 11. 音量（异步命令轮询生效）+ 键↔通道查询 ── */
+    /* ======== 11. 音量（异步命令轮询生效）与键/通道查询 ======== */
     {
         int32_t ch = -1;
         char keybuf[64] = {0};
@@ -230,7 +230,7 @@ int main(void) {
         CHECK(vol == 0.5f, "音量设置与读取一致（异步命令生效后）");
         LISTEN(3000, "音量减半");
 
-        /* 轨道音量跨播放保留：停止后重播，音量应保持 0.5（Play 不重置） */
+        /* 通道音量跨播放保留：停止后重播，音量应保持 0.5（Play 不重置） */
         CHECK(moe_audio_stop("2") == MOE_AUDIO_OK, "停止（音量保留验证前置）");
         CHECK(wait_state("2", MOE_AUDIO_STATE_STOPED, 2000), "已停止");
         CHECK(moe_audio_play("2", -1) == MOE_AUDIO_OK, "重播（音量保留验证）");
@@ -257,13 +257,13 @@ int main(void) {
         LISTEN(1000, "音量恢复");
     }
 
-    /* ── 12. 淡出自动停 ── */
+    /* ======== 12. 淡出后自动停止 ======== */
     CHECK(moe_audio_fade_out("2", 2000) == MOE_AUDIO_OK, "fade_out 提交");
     CHECK(wait_state("2", MOE_AUDIO_STATE_STOPED, 8000),
           "淡出完成后通道自动停止");
     LISTEN(1000, "淡出已结束——一片寂静");
 
-    /* ── 12.5 资源淘汰实跑（驱动缺位根治验证）──
+    /* ======== 12.5 资源淘汰实跑 ========
      * 链路：update(delta) 累计满 60s → 到期标志 → 命令线程消费执行淘汰。
      * 验证点：播放中的资源不被回收；非活跃资源回收后重播走懒加载复活；
      * 淡出停止的通道保留 audio_key（与 STOP 通道一致），淘汰不触碰通道
@@ -308,12 +308,12 @@ int main(void) {
         SDL_Delay(100);
     }
 
-    /* ── 13. 回调与音频线程门禁断言（回调早已在基线段触发）── */
+    /* ======== 13. 回调与音频线程调用检查（回调已在基线阶段触发） ======== */
     CHECK(g_sync_cb_count > 0, "C 同步回调已被触发");
     CHECK(g_suspend_in_cb == MOE_AUDIO_ERR_WRONG_THREAD,
           "音频线程内 suspend_all 返回 WRONG_THREAD（门禁生效）");
 
-    /* ── 14. 释放与释放后守卫 ── */
+    /* ======== 14. 释放与释放后的守卫 ======== */
     CHECK(moe_audio_free() == MOE_AUDIO_OK, "free 成功");
     CHECK(moe_audio_free() == MOE_AUDIO_OK, "重复 free 幂等");
     CHECK(moe_audio_play("2", -1) == MOE_AUDIO_ERR_NOT_INITIALIZED,

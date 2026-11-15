@@ -31,9 +31,9 @@ constexpr size_t kMoeDerivedKeyBytes = crypto_secretstream_xchacha20poly1305_KEY
 /// moe Argon2id 盐值长度（16 字节）
 constexpr size_t kMoeSaltBytes = crypto_pwhash_SALTBYTES;
 
-// ─── MoeKeyCache：Argon2id 派生密钥缓存 ─────────────────────────
+// ======== MoeKeyCache：Argon2id 派生密钥缓存 ========
 // 线程安全；仅在 reader open 路径（命令线程）访问，
-// read_bytes/seek_bytes 路径不触碰本缓存（实时契约）。
+// read_bytes/seek_bytes 路径不触碰本缓存（读取路径不加锁）。
 
 class MoeKeyCache {
 public:
@@ -80,7 +80,7 @@ private:
     std::map<CacheKey, CacheVal> keys_;
 };
 
-// ─── 内部工具 ───────────────────────────────────────────────────
+// ======== 内部工具 ========
 
 /**
  * 读取文件头中的 Argon2id 盐值。
@@ -131,7 +131,7 @@ MOE_PackEncoding map_encoding(uint32_t moe_fmt) {
     }
 }
 
-// ─── MoePackReader：moe 封包字节流读取器 ─────────────────────────
+// ======== MoePackReader：moe 封包字节流读取器 ========
 // 内部复用 MoeSharedStreamReader：open 时从密钥缓存取派生密钥
 // （未命中则现场派生并回填缓存），后续读取/寻址全部转发。
 
@@ -216,7 +216,7 @@ private:
     MoeSharedStreamReader reader_;            // moe 流式解密读取器
 };
 
-// ─── MoePackProvider：format_id 为 "moe" ────────────────────────
+// ======== MoePackProvider：format_id 为 "moe" ========
 
 class MoePackProvider : public IPackProvider {
 public:

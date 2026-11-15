@@ -8,16 +8,12 @@
 #include "pack/moepack/moe_pack_factory.h"
 #endif
 
-// ═══════════════════════════════════════════════
-// 静态成员定义
-// ═══════════════════════════════════════════════
+// ======== 静态成员定义 ========
 AudioEngine*       MoeAudio::eng   = nullptr;
 AudioDataManager*  MoeAudio::mgr   = nullptr;
 Timer*             MoeAudio::timer = nullptr;
 
-// ═══════════════════════════════════════════════
-// 公开接口实现
-// ═══════════════════════════════════════════════
+// ======== 公开接口实现 ========
 
 bool MoeAudio::RegisterPackProvider(std::unique_ptr<IPackProvider> provider) {
     return PackRegistry::Instance().register_provider(std::move(provider));
@@ -42,7 +38,7 @@ AudioEngine* MoeAudio::Init(std::string data_path, std::string unpack_key) {
 
     mgr->load_audio_manifest(data_path, eng->get_sample_rate());
     timer = mgr->get_timer();
-    // 重武装淘汰计时器：单例构造只武装一次，Free→再 Init 后不重设会永久哑火
+    // 重新设置淘汰计时器：单例构造只设置一次；Free 后再次 Init 若不重新设置，淘汰计时器将不再触发
     mgr->arm_eviction_timer();
     return eng;
 }

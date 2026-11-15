@@ -28,7 +28,7 @@ set_target_properties(${TEST_NAME} PROPERTIES
     VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 )
 
-# ─── C API 冒烟测试（c_api_smoke.cpp，验证 moe_audio_c.h 门面）───
+# ======== C API 冒烟测试（c_api_smoke.cpp，验证 moe_audio_c.h 的 C 接口） ========
 
 set(C_SMOKE_NAME moe_audio_c_smoke)
 
@@ -47,7 +47,7 @@ set_target_properties(${C_SMOKE_NAME} PROPERTIES
     VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 )
 
-# ─── 资源淘汰与写者串行化测试（test_eviction.cpp，C++）───
+# ======== 资源淘汰与写者串行化测试（test_eviction.cpp，C++） ========
 
 set(EVICT_NAME moe_audio_eviction_test)
 
@@ -66,7 +66,7 @@ set_target_properties(${EVICT_NAME} PROPERTIES
     VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 )
 
-# ─── 随机跳转播放测试（test_seek.cpp，C++）───
+# ======== 随机跳转播放测试（test_seek.cpp，C++） ========
 
 set(SEEK_NAME moe_audio_seek_test)
 
@@ -85,7 +85,7 @@ set_target_properties(${SEEK_NAME} PROPERTIES
     VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 )
 
-# ─── 源率→设备率重采样测试（test_resample.cpp，C++）───
+# ======== 源采样率到设备采样率的重采样测试（test_resample.cpp，C++） ========
 
 set(RESAMPLE_NAME moe_audio_resample_test)
 
@@ -104,7 +104,7 @@ set_target_properties(${RESAMPLE_NAME} PROPERTIES
     VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 )
 
-# ─── prefetch 引擎独立单测（test_prefetch.cpp，C++）───
+# ======== 预取引擎独立单元测试（test_prefetch.cpp，C++） ========
 
 set(PREFETCH_NAME moe_audio_prefetch_test)
 
@@ -123,7 +123,7 @@ set_target_properties(${PREFETCH_NAME} PROPERTIES
     VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 )
 
-# ─── 测试资源同步（构建时复制 res/ 到输出目录）───
+# ======== 测试资源同步（构建时复制 res/ 到输出目录） ========
 # copy_directory_if_different（CMake ≥ 3.26）：仅复制有变化的文件，
 # 避免 114MB 资源每次构建全量拷贝。
 if(EXISTS "${CMAKE_SOURCE_DIR}/res")

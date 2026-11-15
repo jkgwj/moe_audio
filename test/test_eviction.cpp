@@ -3,19 +3,19 @@
 
 // test_eviction.cpp — 资源淘汰与写者串行化测试（独立于效果器示例）
 //
-// 验证本轮"淘汰驱动缺位根治"的产物：
-//   ① 快进淘汰实跑（update(60000) 一步到期 → 命令线程消费 → 非活跃条目回收）
-//   ② 计时器 disarm/复活机制（Free 哑火 → arm_eviction_timer 重武装恢复）
-//   ③ 淘汰后冷键查询走懒加载（缓存条目 +1，无崩溃）
-//   ④ 多线程重叠通道并发 hammer（setup_mutex 写者串行化 + 协同所有权，
-//      旧实现为 string/unique_ptr 并发写，堆破坏级竞争）
-//   ⑤ 收尾引擎存活回归（hammer 后仍可正常播放）
+// 验证资源淘汰的驱动链路：
+//   1. 快进淘汰：update(60000) 一步到期，命令线程消费后回收非活跃条目
+//   2. 计时器的停用与恢复：Free 后淘汰计时器失效，arm_eviction_timer 重新设置后恢复
+//   3. 淘汰后的冷键查询触发懒加载（缓存条目 +1，无崩溃）
+//   4. 多线程重叠通道并发压测（setup_mutex 串行化写入 + 共享所有权；
+//      要求数据字段的并发写被串行化，不能出现堆破坏级竞争）
+//   5. 收尾时引擎仍存活：压测后仍可正常播放
 //
-// 快进原理：Timer 为纯 delta 累加，update(60000) 一步到期，无需真实等待 60s。
-// 语义说明：淘汰为"每 60s 检查一次、清理当下非活跃（非 Playing/Paused）"——
-// 这是既有设计，本轮只做线程安全与所有权，不改变此语义。
-// 注：本清单无 pinned 条目（全部 lazy），pinned 常驻路径未被本套件覆盖。
-// 引擎 Free→Init 完整重启（设备/命令线程）为既有限制，② 只验证武装机制。
+// 快进原理：Timer 只累加 delta，update(60000) 一步到期，无需真实等待 60s。
+// 淘汰语义：每 60s 检查一次，清理当下非 Playing/Paused 的资源。
+// 注：本清单无 pinned 条目（全部为 lazy），pinned 常驻路径未被本套件覆盖。
+// 引擎 Free 后再次 Init 的完整重启（设备与命令线程）属于当前限制，
+// 第 2 项只验证计时器的重新设置机制。
 //
 #include "moe_audio.h"
 #include "resource/audio_data_manager.h"
@@ -49,7 +49,7 @@ int main(void) {
         return 1;
     }
 
-    /* ① 快进淘汰：非活跃懒加载条目被命令线程回收 */
+    /* 1. 快进淘汰：非活跃懒加载条目被命令线程回收 */
     eng->Play_ex("2", 0, 1);
     SDL_Delay(300);
     eng->StopChannel(0);
@@ -65,9 +65,9 @@ int main(void) {
     LL_MOE_INFO("[淘汰] 快进后缓存条目数 = {}", after);
     check(after < loaded, "非活跃懒加载条目被淘汰回收");
 
-    /* ③ 冷键查询回归：淘汰后查询触发懒加载（缓存条目 +1）。
+    /* 3. 冷键查询：淘汰后查询触发懒加载（缓存条目 +1）。
      * 观测缓存条目而非 duration——流式资源的时长仅在 open 后可知，
-     * 纯查询不 open，duration 返回 0 属既有语义（非本轮范围）。 */
+     * 纯查询不 open，duration 返回 0 属于当前实现的语义。 */
     size_t before3 = mgr->get_cache_count();
     int d3 = eng->get_duration_ms("3");
     size_t after3 = mgr->get_cache_count();
@@ -75,8 +75,8 @@ int main(void) {
                 before3, after3, d3);
     check(after3 > before3, "淘汰后冷键查询触发懒加载（缓存条目增加）");
 
-    /* ② 计时器 disarm/复活机制：
-     * Timer::Free 置空回调（旧缺陷：再无任何路径重新武装 → 永久哑火）；
+    /* 2. 计时器的停用与恢复：
+     * Timer::Free 会置空回调；若之后没有路径重新设置，淘汰计时器将不再触发；
      * arm_eviction_timer 为 MoeAudio::Init 的武装入口，重新武装后淘汰恢复。 */
     mgr->get_timer()->Free();   // 复现 mgr->Free 对计时器的解除武装
     mgr->update(60000);
@@ -92,7 +92,7 @@ int main(void) {
     }
     check(after2 < before2, "重新武装后淘汰恢复（计时器复活机制）");
 
-    /* ④ 并发 hammer：多线程对重叠通道轮番 play/stop/clear/查询，
+    /* 4. 并发压测：多线程对重叠通道轮番 play/stop/clear/查询，
      * 主线程并发淘汰快进——验证 setup_mutex 写者串行化与协同所有权。 */
     {
         std::atomic<int> ops{0};
@@ -121,7 +121,7 @@ int main(void) {
         LL_MOE_INFO("[hammer] 并发操作完成，共 {} 次", ops.load());
     }
 
-    /* ⑤ 收尾：引擎存活回归——正常播放且随后可停 */
+    /* 5. 收尾：引擎仍存活，可正常播放且随后可停止 */
     eng->Play_ex("2", 0, -1);
     bool alive = false;
     for (int waited = 0; waited < 2000 && !alive; waited += 20) {

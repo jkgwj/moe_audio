@@ -5,8 +5,12 @@
 
 #pragma once
 
-// audio_api.h — 音频模块唯一公开入口
-// 上层代码只需 #include "audio_api.h" 即可使用全部音频功能
+/**
+ * @file audio_api.h
+ * @brief 音频模块的 C++ 聚合头：引入常用类型、数据源、音效、引擎与资源管理器。
+ * @note 模块入口类见 moe_audio.h；纯 C 接口见 moe_audio_c.h；
+ *       封包格式接口见 pack/pack_provider.h。
+ */
 
 // 基础类型
 #include "core/audio_types.h"

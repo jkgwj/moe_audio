@@ -139,7 +139,7 @@ int main(void) {
 
     std::vector<float> buf(4096);  // 足够大，mono
 
-    // ── 测试 1：单轮完整 drain 到 finished ──
+    // ======== 测试 1：单轮完整 drain 到 finished ========
     {
         auto fs = std::make_unique<FileStreamAudio>(wav);
         if (!fs->open(rate)) { LL_MOE_ERROR("open 失败"); return 1; }
@@ -162,7 +162,7 @@ int main(void) {
         check(eng.position() == total, "单轮 position == total");
     }
 
-    // ── 测试 2：seek 同步置位置，从目标继续 ──
+    // ======== 测试 2：seek 同步置位置，从目标继续 ========
     {
         auto fs = std::make_unique<FileStreamAudio>(wav);
         if (!fs->open(rate)) { LL_MOE_ERROR("open 失败"); return 1; }
@@ -179,7 +179,7 @@ int main(void) {
         check(eng.position() == mid + n, "seek 后 position 从 mid 推进");
     }
 
-    // ── 测试 3：无限循环不 finished，position 回绕 ──
+    // ======== 测试 3：无限循环不 finished，position 回绕 ========
     {
         auto fs = std::make_unique<FileStreamAudio>(wav);
         if (!fs->open(rate)) { LL_MOE_ERROR("open 失败"); return 1; }
@@ -202,7 +202,7 @@ int main(void) {
         check(eng.position() == drained % total, "无限循环 position 回绕 == drained%total");
     }
 
-    // ── 测试 4：慢源触发 underrun（填充跟不上 → drain 返回 0 补静音）──
+    // ======== 测试 4：慢源触发欠载（填充跟不上时 drain 返回 0，由调用方补静音） ========
     {
         const uint64_t slow_total = 8820;  // 0.2s，10 个 chunk
         auto slow = std::make_unique<SlowStreamSource>(rate, slow_total, 50);  // 每 chunk 50ms ≈ 0.4x 实时

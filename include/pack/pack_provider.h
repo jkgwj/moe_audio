@@ -11,21 +11,21 @@
 // ========================================================================
 // pack_provider.h — 封包格式抽象接口
 //
-// 音频引擎与"封包/加密容器"之间的唯一接缝。引擎通过本接口获取两种服务：
-//   ① 全量解包到内存（unpack_to_memory，适合小音效的内存 PCM 加载）
-//   ② 可随机寻址的明文字节流（IPackStreamReader，适合长音频流式播放）
+// 音频引擎与"封包/加密容器"之间的唯一接口。引擎通过本接口获取两种服务：
+//   1. 全量解包到内存（unpack_to_memory，适合小音效的内存 PCM 加载）
+//   2. 可随机寻址的明文字节流（IPackStreamReader，适合长音频流式播放）
 // 密钥派生、分块解密、压缩、完整性校验等全部属于格式实现内部，
 // 引擎不持有任何加密知识。
 //
-// 接入新的封包格式（moe / pak / xp3 / 自定义加密……）只需：
-//   1. 实现 IPackStreamReader（核心工作：字节流 + 解密逻辑）
-//   2. 实现 IPackProvider（薄壳，通常只是包构造函数）
-//   3. MoeAudio::RegisterPackProvider() 一行注册
+// 接入新的封包格式（moe / pak / xp3 / 自定义加密等）只需：
+//   1. 实现 IPackStreamReader（核心工作：字节流与解密）
+//   2. 实现 IPackProvider（很薄的一层封装，通常只负责构造读取器）
+//   3. 调用 MoeAudio::RegisterPackProvider() 注册
 //   4. 资源清单写 "pack": "<格式id>"
-// 引擎与管理器零改动。
+// 引擎与管理器无需改动。
 //
-// 接口签名纪律：全部使用 C 类型（const char* / void*+size / 错误码），
-// 不传 std::string / std::vector / 异常，便于将来按需包一层 C 壳。
+// 接口签名要求：全部使用 C 类型（const char* / void*+size / 错误码），
+// 不传 std::string / std::vector / 异常，便于以后按需再包一层 C 接口。
 // ========================================================================
 
 /**
@@ -74,7 +74,7 @@ public:
     /**
      * @brief 打开容器文件并初始化解密状态
      *
-     * 【调用线程：命令线程】允许文件 IO、密钥派生、加锁等阻塞操作。
+     * 【非音频线程】调用，允许文件 I/O、密钥派生、加锁等阻塞操作。
      * credential 为应用层口令，语义由 provider 定义（同一格式内自洽）；
      * 未加密容器可传空字符串。
      *
@@ -87,11 +87,9 @@ public:
     /**
      * @brief 顺序读取明文字节，可跨解密块边界
      *
-     * 【⚠️ 调用线程：SDL 音频回调线程（实时）】
-     * 本方法在实时音频回调内被调用。若实现在此路径中 malloc / 加锁 / 执行
-     * 阻塞式系统调用：音频回调将超时 → 输出欠载爆音 → AAudio 流断连
-     * （设备 reset）；OpenSL ES 后端上超时会直接丢失音频设备。
-     * 这不是风格建议，是硬约束。
+     * 【填充线程】调用，允许阻塞；禁止在【音频线程】调用。
+     * 若实现阻塞过久，会拖慢预取并导致缓冲区欠载，但不会直接阻塞
+     * 音频回调；仍应尽量保持单次读取时间可控。
      *
      * @param buffer 输出缓冲区（调用方分配）
      * @param size 期望读取的字节数
@@ -102,7 +100,7 @@ public:
     /**
      * @brief 在明文字节流内定位
      *
-     * 【⚠️ 调用线程：SDL 音频回调线程（实时）】约束同 read_bytes。
+     * 【填充线程】调用，约束同 read_bytes。
      * @param offset 偏移量
      * @param origin 基准位置：0=流首(SET) 1=当前位置(CUR) 2=流尾(END)
      * @return 定位成功返回 true
@@ -128,8 +126,8 @@ public:
     /**
      * @brief 关闭文件并清零解密状态与所有敏感数据
      *
-     * 【调用线程：命令线程】
-     * @note 接口不变量：close() 与析构不得依赖创建它的 IPackProvider
+     * 【非音频线程】调用。
+     * @note 接口约定：close() 与析构不得依赖创建它的 IPackProvider
      *       仍然存活（不得回指 provider）。
      */
     virtual void close() = 0;
@@ -166,16 +164,16 @@ public:
     virtual std::unique_ptr<IPackStreamReader> create_reader() = 0;
 
     /**
-     * @brief 全量解包到内存（服务①）
+     * @brief 全量解包到内存（服务 1）
      *
-     * 【调用线程：命令线程】允许阻塞。
+     * 【非音频线程】调用，允许阻塞。
      * 返回的缓冲区必须通过 free_buffer() 释放——谁分配谁释放，
      * 保证内存不跨分配器边界。
      *
      * @param path 容器文件路径
      * @param credential 口令字符串，可为 nullptr 或 ""
-     * @param out_data [输出] 解出的明文数据缓冲区
-     * @param out_size [输出] 明文数据字节数
+     * @param out_data [out] 解出的明文数据缓冲区
+     * @param out_size [out] 明文数据字节数
      * @return 成功返回 MOE_PackResult::Ok
      */
     virtual MOE_PackResult unpack_to_memory(const char* path, const char* credential,

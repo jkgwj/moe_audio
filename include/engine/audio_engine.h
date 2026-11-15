@@ -28,7 +28,7 @@ class AudioDataManager;
 // AudioEngine — 音频引擎核心类
 //
 // 基于 SDL3 多音频流模型实现，固定支持 32 路独立播放通道，每路通道
-// 绑定专属 SDL_AudioStream，实现多声音并发播放。
+// 绑定独立的 SDL_AudioStream，实现多路声音并发播放。
 // 内部架构：
 // 1. 独立命令处理线程：所有播放/暂停/音量等指令进入队列异步执行，避免阻塞主线程；
 // 2. SDL 音频回调：负责音频数据读取、单通道音效处理、硬件混音前全局后处理；
@@ -36,7 +36,12 @@ class AudioDataManager;
 // 4. 音效系统：区分「单通道前置音效」与「全局混音后音效」，支持动态增删音效；
 // 5. 辅助能力：播放淡出、定时同步回调、播放状态查询、位置/时长统计等。
 //
-// 使用约定：上层业务通过 audio_api.h 聚合头引入；C/C++ 门面见
+// 线程标签（全库统一）：
+//   【音频线程】SDL 音频回调线程；【命令线程】引擎命令处理线程；
+//   【填充线程】流式预取的读取线程；【非音频线程】除音频线程外的任意线程；
+//   【任意线程】无线程限制；【调用方持锁：<锁名>】调用方必须已持有指定锁。
+//
+// 使用约定：上层业务通过 audio_api.h 聚合头引入；C/C++ 接口层见
 // moe_audio.h / moe_audio_c.h，勿直接依赖本类的内部实现细节。
 // ========================================================================
 class AudioEngine {
@@ -61,15 +66,15 @@ public:
     void on_resource_evicting(AudioKey key);
 
     /**
-     * @brief 在指定通道播放音频
+     * @brief 自动分配空闲通道播放音频（异步命令）
      * @param key 音频资源唯一标识
-     * @param channel 目标播放通道编号
      */
     void Play(AudioKey key);
 
     /**
-     * @brief 自动分配空闲通道播放音频
+     * @brief 在指定通道播放音频（同步执行）
      * @param key 音频资源唯一标识
+     * @param channel 目标播放通道编号，范围 0..31
      */
     void Play(AudioKey key, int channel);
 
@@ -89,8 +94,10 @@ public:
     void Play_ex(AudioKey key, int loop_count);
 
     /**
-     * @brief 根据音频标识停止对应所有播放通道
+     * @brief 停止该键当前匹配到的第一个播放通道（异步命令）
      * @param key 音频资源唯一标识
+     * @note 同一键可能同时存在于多个通道，本接口只停止最先找到的一个；
+     *       需要停止全部通道时请按通道号逐个调用 StopChannel()。
      */
     void Stop(AudioKey key);
 
@@ -105,7 +112,8 @@ public:
      *        仅对 Playing/Paused 通道生效；Stoped/Completed/Error 为 no-op。
      *        副作用：取消一次性效果（淡入/淡出）、清定时同步回调、保留结束回调。
      *        流式源 seek 可能因填充线程慢而超时（防御性 500ms）：超时后不回滚，
-     *        最终可能生效，以 get_position 为准；兜底超时（2s）后通道转 Error。
+     *        最终可能生效，以 get_position 为准；超过 MoeAudioCfg::PREFETCH_SEEK_STUCK_MS
+     *        （默认 2s）后通道转 Error。
      * @param key 音频资源唯一标识
      * @param ms 目标时间（毫秒），越界 clamp 到 [0, 总时长]
      */
@@ -119,8 +127,9 @@ public:
     void seek_channel(int channel, int64_t ms);
 
     /**
-     * @brief 根据音频标识暂停对应播放通道
+     * @brief 根据音频标识切换暂停状态（旧 toggle 语义，异步命令）
      * @param key 音频资源唯一标识
+     * @note 执行时按通道当前状态翻转；需要幂等暂停/恢复请使用 SetPaused()。
      */
     void Paused(AudioKey key);
 
@@ -260,7 +269,7 @@ public:
      *   - 循环播放时随轮次回绕；
      *   - 与 get_time_ms 不同：后者是自 Play 起的累计时长，
      *     seek 不跳、loop 不回绕。
-     * 【线程】无锁；key 维度需先查通道，seek 期间可能短暂等待。
+     * 无锁；key 维度需先查通道，seek 期间可能短暂等待。
      * @param key 音频资源唯一标识
      * @return 当前轮内播放位置(毫秒)；无播放/设备未就绪返回 0
      */
@@ -337,7 +346,7 @@ public:
      * @brief 挂起整个引擎的音频输出（系统级，幂等）
      *
      * 暂停音频设备：所有通道状态原样保留、时间冻结，恢复后从冻结点
-     * 无缝继续。挂起期间新的播放命令照常入队执行（静默），恢复后出声。
+     * 无缝继续。挂起期间新的播放命令照常入队执行（无声执行），恢复后出声。
      * 用于操作系统生命周期（Android onPause / 音频焦点丢失）。
      * 可从任意线程调用，禁止在同步回调/postmix（音频线程）内调用。
      */
@@ -354,10 +363,10 @@ public:
     bool IsSuspended() const { return device_suspended_.load(); }
 
     /**
-     * @brief 查询当前线程是否为 SDL 音频回调线程
-     * @return 是音频线程返回 true（音频线程未启动时恒 false）
-     * @note 供 C API 门禁使用：设备级/生命周期操作在音频线程内调用
-     *       属实时性违规（SDL 设备函数内部取设备锁，构成优先级反转入口）
+     * @brief 查询当前线程是否为【音频线程】
+     * @return 是音频线程返回 true（音频线程未启动时恒为 false）
+     * @note 供 C 接口的线程检查使用：在【音频线程】内调用设备级或生命周期
+     *       操作会破坏实时性（SDL 设备函数内部取设备锁，构成优先级反转入口）
      */
     bool IsAudioThread() const;
 
@@ -535,13 +544,13 @@ private:
     void update_stream_bindings();
 
     /**
-     * @brief 设备状态唯一决策点（refresh 薄包装）
+     * @brief 设备状态唯一决策点（仅转发到 refresh_device_state()）
      * 有活跃通道时保证设备运行
      */
     void ensure_audio_device_running();
 
     /**
-     * @brief 设备状态唯一决策点（refresh 薄包装）
+     * @brief 设备状态唯一决策点（仅转发到 refresh_device_state()）
      * 无活跃通道时暂停设备节省资源
      */
     void stop_audio_device_if_idle();
@@ -565,8 +574,9 @@ private:
     bool any_channel_playing() const;
 
     /**
-     * @brief 自愈 seek 超时挂起（命令线程 tick 调用）：
-     * 扫描 pending_seek_gen_ != 0 的通道——落地则恢复 Playing，超兜底则转 Error
+     * @brief 周期检查 seek 超时挂起（由命令线程轮询调用）：
+     *        扫描 pending_seek_gen_ != 0 的通道——已落地则恢复 Playing，
+     *        超过最终时限则转 Error。
      */
     void poll_pending_seek();
 
@@ -660,15 +670,15 @@ private:
 
     std::array<AudioChannel, MAX_CHANNELS> channels_;          // 32路播放通道数组
 
-    SDL_AudioDeviceID audio_device_ = 0;                       // SDL音频设备ID
-    SDL_AudioSpec device_spec_{};                              // 音频设备格式配置
-    std::array<SDL_AudioStream*, MAX_CHANNELS> streams_;       // 预创建的32路SDL音频流
+    SDL_AudioDeviceID audio_device_ = 0;                       // SDL 音频设备 ID
+    SDL_AudioSpec device_spec_{};                              // 音频设备格式
+    std::array<SDL_AudioStream*, MAX_CHANNELS> streams_;       // 预创建的 32 路 SDL 音频流
     std::vector<SDL_AudioStream*> active_streams_;             // 当前处于活跃状态的音频流列表
     std::mutex binding_mutex_;                                 // 流绑定操作互斥锁
     std::atomic<bool> audio_device_playing_{ false };          // 音频设备运行标记（唯一写点: refresh_device_state）
 
     std::atomic<bool> device_suspended_{ false };              // 系统级挂起标志（Suspend/Resume）
-    std::atomic<SDL_ThreadID> audio_thread_id_{ 0 };           // SDL 音频回调线程 ID（门禁用）
+    std::atomic<SDL_ThreadID> audio_thread_id_{ 0 };           // 【音频线程】的线程 ID（用于线程检查）
     std::mutex device_mutex_;                                  // 设备状态转换互斥锁（音频线程禁止获取）
 
     std::vector<uint8_t> temp_buffer_;                         // 音频格式转换临时缓冲区

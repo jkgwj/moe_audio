@@ -7,7 +7,7 @@
 //   s48 → FileStream（ma_decoder 流式，内部重采样到设备率）
 //   p48 → PCM（MOE_Decoder 全量解码，load 时 SDL 一次性重采样到设备率）
 // 在 44.1kHz 设备上播放至自然结束，断言 get_time_ms ≈ get_duration_ms。
-// 修复前两者相差约 8%（48k 源按 44.1k 节奏读，变速变调），重采样后对齐。
+// 若未重采样，两者会相差约 8%（48k 源按 44.1k 节奏读取，导致变速变调）。
 
 #include "moe_audio.h"
 #include "moe_audio_c.h"

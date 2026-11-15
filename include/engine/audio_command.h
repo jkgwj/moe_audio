@@ -52,10 +52,10 @@ private:
     /**
      * @brief 解析 play 命令的参数
      * @param args play 命令后续参数字符串
-     * @param key 输出参数，解析得到的音频资源标识
-     * @param channel 输出参数，目标通道编号
-     * @param loop 输出参数，循环次数
-     * @param vol 输出参数，播放音量
+     * @param key [out] 解析得到的音频资源标识
+     * @param channel [out] 目标通道编号
+     * @param loop [out] 循环次数
+     * @param vol [out] 播放音量
      * @return 参数解析成功返回 true，解析失败返回 false
      */
     static bool parse_play(const std::string& args, AudioKey& key,
@@ -64,7 +64,7 @@ private:
     /**
      * @brief 从字符串令牌解析音频资源标识
      * @param token 单个字符串令牌
-     * @param key 输出参数，解析得到的音频资源标识
+     * @param key [out] 解析得到的音频资源标识
      * @return 解析成功返回 true，解析失败返回 false
      */
     static bool parse_key(const std::string& token, AudioKey& key);

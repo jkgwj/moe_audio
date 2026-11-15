@@ -44,14 +44,14 @@ AudioEngine::~AudioEngine() {
     Free();
 }
 
-// 依赖注入
+// ======== 依赖注入 ========
 
 void AudioEngine::set_data_manager(AudioDataManager* manager) {
     data_manager_ = manager;
     LL_MOE_CORE_INFO("AudioEngine: 数据管理器已注入");
 }
 
-// 播放控制
+// ======== 播放控制 ========
 
 void AudioEngine::Play(AudioKey key, int channel) {
     Play_ex(key, channel, 1);
@@ -100,7 +100,7 @@ void AudioEngine::Play_ex(AudioKey key, int channel, int loop_count) {
 
     // 通道冲突处理: 指定通道已有音频在播放/暂停
     // 1) 先设状态 → 2) update_stream_bindings (阻塞到音频线程安全) → 3) 改数据
-    // 两段式：段A 抢占解绑、段B 赋值上马；段间释放锁，并发 setup 以段B 后到者整组胜出
+    // 两段式：第一段抢占解绑、第二段替换播放源；两段之间释放锁，并发 Play 以最后完成第二段者为准
     {
         std::lock_guard<std::mutex> lock(ch.setup_mutex);
         if (ch.is_active.load()) {
@@ -108,7 +108,7 @@ void AudioEngine::Play_ex(AudioKey key, int channel, int loop_count) {
             ch.is_active.store(false);
             ch.fade_out_done.store(false);
             execute_pending_callbacks(channel);
-            update_stream_bindings();  // SDL3 device lock 保证此时无 in-flight 回调
+            update_stream_bindings();  // SDL 设备锁保证此时没有正在执行的音频回调
         }
 
         // 清理已完成的效果 (如上次的 FadeOutEffect)，保留用户新添加的 (如 FadeInEffect)
@@ -117,7 +117,7 @@ void AudioEngine::Play_ex(AudioKey key, int channel, int loop_count) {
         ch.pre_effects.reset();
     }
 
-    // 段B：赋值上马（数据字段先写、状态原子量最后写——音频线程读侧协议）
+    // 第二段：替换播放源（数据字段先写、状态原子量最后写——音频线程读侧协议）
     {
         std::lock_guard<std::mutex> lock(ch.setup_mutex);
 
@@ -156,7 +156,7 @@ void AudioEngine::Play_ex(AudioKey key, int channel, int loop_count) {
         ch.seek_hold_deadline_.store(0);
         ch.state.store(MOE_AudioState::Playing);
         ch.is_active.store(true);
-        // 轨道音量语义：Play 不重置音量，保持 set 后的值（默认 MoeAudioCfg::DEFAULT_VOLUME）
+        // 通道音量语义：Play 不重置音量，保持 set 后的值（默认 MoeAudioCfg::DEFAULT_VOLUME）
     }
 
     update_stream_bindings();
@@ -447,7 +447,7 @@ void AudioEngine::Free() {
     }
 
     // 音效链全清：设备已关、命令线程已 join，无任何并发——
-    // 释放操作环/暂存/生效链/处置环中的全部音效对象（修既有泄漏）
+    // 释放操作环、暂存、生效音效列表与回收队列中的全部音效对象
     for (auto& channel : channels_) {
         channel.pre_effects.destroy_all();
     }
@@ -472,7 +472,7 @@ void AudioEngine::Free() {
     LL_MOE_CORE_INFO("AudioEngine::Free: 资源释放完成");
 }
 
-// 音效
+// ======== 音效 ========
 
 bool AudioEngine::add_effect(AudioKey key,
     std::unique_ptr<AudioEffect> effect) {
@@ -597,7 +597,7 @@ void AudioEngine::clear_global_effects() {
     global_effects_.clear(IsAudioThread());
 }
 
-// PostMix 回调
+// ======== 混音后回调（PostMix） ========
 
 void AudioEngine::set_postmix_callback(PostMixCallback callback) {
     std::lock_guard<std::mutex> lock(postmix_mutex_);
@@ -609,7 +609,7 @@ void AudioEngine::clear_postmix_callback() {
     postmix_callback_ = nullptr;
 }
 
-// 字符串命令
+// ======== 字符串命令 ========
 
 #ifdef AUDIO_ENABLE_COMMAND
 void AudioEngine::execute_command(const std::string& cmd,
@@ -618,7 +618,7 @@ void AudioEngine::execute_command(const std::string& cmd,
 }
 #endif
 
-// SDL 初始化 (预创建 32 个流)
+// ======== SDL 初始化（预创建 32 个音频流） ========
 
 bool AudioEngine::initialize_audio() {
     if (!SDL_WasInit(SDL_INIT_AUDIO)) {
@@ -688,7 +688,7 @@ bool AudioEngine::initialize_audio() {
     return true;
 }
 
-// 流绑定管理
+// ======== 流绑定管理 ========
 
 void AudioEngine::update_stream_bindings() {
     std::lock_guard<std::mutex> lock(binding_mutex_);
@@ -784,7 +784,7 @@ void AudioEngine::poll_pending_seek() {
             changed = true;
         }
         else {
-            // 未落地：检查兜底超时（填充线程真卡死）
+            // 未落地：检查最终超时（填充线程真卡死）
             int64_t deadline = ch.seek_hold_deadline_.load(std::memory_order_relaxed);
             if (deadline != 0) {
                 int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -840,7 +840,7 @@ bool AudioEngine::IsAudioThread() const {
     return id != 0 && id == SDL_GetCurrentThreadID();
 }
 
-// 命令处理线程
+// ======== 命令处理线程 ========
 
 void AudioEngine::command_processor() {
     LL_MOE_CORE_INFO("AudioEngine: 命令处理线程已启动");
@@ -865,14 +865,14 @@ void AudioEngine::command_processor() {
             process_command(cmd);
         }
 
-        // 自愈 seek 超时挂起：落地恢复 Playing / 超兜底转 Error
+        // 自愈 seek 超时挂起：落地恢复 Playing / 超过最终超时转 Error
         poll_pending_seek();
 
         // 周期自愈：每轮（≤10ms）对齐一次设备状态。自然播完、淡出完成等
         // 漏网转换自动收敛，正确性不依赖任何单一事件的时序。
         refresh_device_state();
 
-        // 回收退役音效：处置环 → 命令线程析构（音频线程永不析构 fx）。
+        // 回收退役音效：命令线程消费回收队列并析构（音频线程永不析构音效对象）。
         // 环空时为一次原子读，常态近零成本。
         for (int i = 0; i < MAX_CHANNELS; ++i) {
             channels_[i].pre_effects.reclaim();
@@ -992,9 +992,10 @@ void AudioEngine::process_command(const Command& cmd) {
         uint64_t target = source->ms_to_frames(static_cast<int>(ms));
         if (target > total) target = total;
 
-        // 静默协议：先置 Paused 停下一回调，再 unbind 等 in-flight 回调返回。
-        // 真等待来自 SDL_UnbindAudioStreams 的设备锁（音频线程回调期持有）；
-        // SDL 源码自标 mutex nightmares，此等待属外部契约，升级 SDL 版本需复核。
+        // 先置 Paused，再解绑音频流并等待正在执行的音频回调返回；
+        // 此后音频线程不再访问播放源。等待来自 SDL_UnbindAudioStreams 的设备锁
+        // （音频线程执行回调期间持有该锁）。此等待依赖 SDL 内部实现，
+        // 升级 SDL 版本时需要复核。
         channel.state.store(MOE_AudioState::Paused);
         update_stream_bindings();
 
@@ -1019,8 +1020,9 @@ void AudioEngine::process_command(const Command& cmd) {
             }
         }
         else if (prev == MOE_AudioState::Playing) {
-            // 超时且原在播：扣 Paused（不回滚、不恢复），tick 落地后恢复 Playing /
-            // 超兜底转 Error。prev==Paused 超时无需挂起：音频本就静止，fill reset 无竞态。
+            // 超时且原在播：保持 Paused 状态（不回滚、不恢复），命令线程
+            // 周期轮询确认 seek 落地后恢复 Playing；
+            // 超过最终超时转 Error。prev==Paused 超时无需挂起：音频本就静止，fill reset 无竞态。
             channel.pending_seek_gen_.store(source->pending_generation());
             auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -1043,11 +1045,11 @@ void AudioEngine::submit_command(const Command& cmd) {
     }
 }
 
-// SDL 音频回调
+// ======== SDL 音频回调 ========
 
 void SDLCALL AudioEngine::stream_callback(void* userdata, SDL_AudioStream* stream,
     int additional_amount, int total_amount) {
-    // 记录音频回调线程 ID（C API 线程门禁用；恒定值的原子写，开销可忽略）
+    // 记录音频回调线程 ID（供 C 接口做线程检查；写入恒定值，开销可忽略）
     AudioEngine* engine = Instance();
     engine->audio_thread_id_.store(SDL_GetCurrentThreadID());
 
@@ -1200,7 +1202,8 @@ void AudioEngine::handle_stream_data(AudioChannel* channel,
     int channel_id = static_cast<int>(channel - channels_.data());
     check_sync_callbacks(channel_id, current_time_ms);
 
-    // 排空音效操作（按提交总序应用）并执行 per-channel 效果链（始终满帧，静音也过链保效果尾部衰减）
+    // 排空音效操作（按提交顺序应用）并执行通道效果链
+    // （始终处理满帧，静音也经过效果链，保证混响/回声的尾部自然衰减）
     channel->pre_effects.drain_and_process(float_buffer, static_cast<int>(frame_count),
         channels_out, device_spec_.freq);
 
@@ -1273,7 +1276,7 @@ void SDLCALL AudioEngine::postmix_callback_wrapper(void* userdata,
     }
     frames /= channels;
 
-    // 排空全局音效操作（按提交总序应用）后执行全局效果链
+    // 排空全局音效操作（按提交顺序应用）后执行全局效果链
     // 注：全局链仅设备运行时排空——挂起/无活跃通道期间的操作停环待恢复
     engine->global_effects_.drain_and_process(buffer, frames, channels,
                                                engine->device_spec_.freq);
@@ -1284,7 +1287,7 @@ void SDLCALL AudioEngine::postmix_callback_wrapper(void* userdata,
     }
 }
 
-// 同步回调
+// ======== 同步回调 ========
 
 void AudioEngine::check_sync_callbacks(int channel_id, uint64_t current_time_ms) {
     AudioChannel& channel = channels_[channel_id];
@@ -1336,10 +1339,10 @@ void AudioEngine::execute_pending_callbacks(int channel_id) {
     channel.pending_callbacks.clear();
 }
 
-// 音频数据管理
+// ======== 音频数据管理 ========
 
 std::shared_ptr<AudioBase> AudioEngine::get_audio_data(AudioKey key) {
-    {   // ① 锁内查缓存（短持）；命中也 flush，确保 pending 回调能到达 AudioBase
+    {   // 1. 锁内查缓存（短暂持锁）；命中时也执行 flush，确保待处理回调能到达 AudioBase
         std::lock_guard<std::mutex> lock(cache_mutex_);
         auto it = audio_cache_.find(key);
         if (it != audio_cache_.end()) {
@@ -1352,12 +1355,13 @@ std::shared_ptr<AudioBase> AudioEngine::get_audio_data(AudioKey key) {
 
     if (!data_manager_) return nullptr;
 
-    // ② 锁外懒加载：锁序只剩 map→cache 单向。
-    //    mgr 在 map 锁内幂等——并发双 miss 后者命中前者刚建的对象，返回同一实例
+    // 2. 锁外懒加载：锁顺序只剩 map→cache 一个方向。
+    //    管理器在 map 锁内幂等——并发两次未命中时，后到者命中先到者刚创建的对象，
+    //    返回同一实例。
     std::shared_ptr<AudioBase> data = data_manager_->get_audio_data(key, device_spec_.freq);
     if (!data || !data->is_valid()) return nullptr;
 
-    {   // ③ 锁内写缓存；并发同值覆盖无害（同一对象）
+    {   // 3. 锁内写缓存；并发写入同一对象时覆盖无害
         std::lock_guard<std::mutex> lock(cache_mutex_);
         audio_cache_[key] = data;
     }

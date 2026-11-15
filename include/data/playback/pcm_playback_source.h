@@ -17,14 +17,21 @@
 // read_available 从 frame_ 读并推进、跨 loop 回绕；finished 在循环耗尽后置位。
 // 每个通道持有自己的 PcmPlaybackSource（帧索引独立），共享同一个 PCMAudioData。
 //
-// 线程契约：read_available/finished/position 音频线程；seek/set_loop_count 命令
-// 线程（静默协议下，音频线程已静止，frame_/finished_ 跨线程写无并发）。
+// 线程归属：read_available/finished/position 由【音频线程】调用；
+// seek/set_loop_count 由【命令线程】调用。调用方先置通道 Paused 并解绑音频流，
+// 确保音频线程不再访问本对象后才执行操作，因此 frame_/finished_ 不存在并发写。
 // ========================================================================
 class PcmPlaybackSource : public IPlaybackSource {
 public:
+    /**
+     * @brief 构造内存 PCM 播放源
+     * @param pcm 共享 PCM 数据对象
+     * @param loop_count 循环次数：-1 无限循环，N 播放 N 轮
+     */
     explicit PcmPlaybackSource(std::shared_ptr<PCMAudioData> pcm, int loop_count = 1)
         : pcm_(std::move(pcm)), loop_count_(loop_count) {}
 
+    /** @brief 从当前帧索引读取数据，跨轮次时回绕；不阻塞。【音频线程】调用 */
     uint64_t read_available(void* buffer, uint64_t n) override {
         if (finished_.load(std::memory_order_relaxed)) return 0;
         uint64_t total = pcm_->get_total_frames();
@@ -57,40 +64,50 @@ public:
         return got;
     }
 
+    /** @brief 所有循环是否已播完。【音频线程】调用 */
     bool finished() const override {
         return finished_.load(std::memory_order_acquire);
     }
 
+    /** @brief 跳转到指定帧并复位结束标记（目标越界时截断到总帧数）。【命令线程】调用 */
     bool seek(uint64_t frame) override {
         uint64_t total = pcm_->get_total_frames();
         frame_ = (frame > total) ? total : frame;
-        // seek 在 Completed 前小窗内到达时复活源（Playing/Paused 门禁下 finished 恒 false，
+        // seek 在 Completed 之前的小窗口内到达时恢复源（仅在 Playing/Paused 时允许 seek，
         // 此处复位是防御）
         finished_.store(false, std::memory_order_release);
         return true;
     }
 
+    /** @brief 当前轮次内的播放帧位置。【音频线程】调用 */
     uint64_t position() const override { return frame_; }
 
+    /** @brief 更新循环次数。【命令线程】调用 */
     void set_loop_count(int n) override { loop_count_.store(n, std::memory_order_relaxed); }
 
-    /** 底层共享 PCM 资产（供引擎缓存"是否仍被活跃通道引用"判定用） */
+    /** @brief 获取底层共享 PCM 资产（供引擎判断缓存是否仍被活跃通道引用） */
     std::shared_ptr<PCMAudioData> get_pcm() const { return pcm_; }
 
+    /** @brief 返回共享 PCM 资产的音频格式 */
     SDL_AudioSpec get_audio_spec() const override { return pcm_->get_audio_spec(); }
+    /** @brief 返回共享 PCM 资产的总帧数 */
     uint64_t get_total_frames() const override { return pcm_->get_total_frames(); }
+    /** @brief 按指定起始帧读取共享 PCM 数据（该接口不改变本播放源的位置） */
     uint64_t read_frames(void* buffer, uint64_t frame_count,
                          uint64_t start_frame = 0) override {
         return pcm_->read_frames(buffer, frame_count, start_frame);
     }
+    /** @brief 共享 PCM 资产是否有效 */
     bool is_valid() const override { return pcm_->is_valid(); }
+    /** @brief 返回共享 PCM 资产的总时长（毫秒） */
     int get_duration_ms() const override { return pcm_->get_duration_ms(); }
+    /** @brief 释放对共享 PCM 资产的引用 */
     void free() override { pcm_.reset(); }
 
 private:
-    std::shared_ptr<PCMAudioData> pcm_;  // 共享 PCM 资产
-    uint64_t frame_ = 0;                 // 本源的帧索引（per-channel 位置，静默协议串行）
-    std::atomic<int> loop_count_{ 1 };   // 循环次数（-1 无限；音频线程读、命令线程写）
-    int current_loop_ = 0;               // 已完成轮数（音频线程私有）
-    std::atomic<bool> finished_{ false }; // 循环耗尽（seek 可复位）
+    std::shared_ptr<PCMAudioData> pcm_;   ///< 共享 PCM 资产
+    uint64_t frame_ = 0;                  ///< 本播放源的帧索引（每个通道独立；仅在音频线程静止时由命令线程改写）
+    std::atomic<int> loop_count_{ 1 };   ///< 循环次数（-1 无限；音频线程读、命令线程写）
+    int current_loop_ = 0;                ///< 已完成的轮数（音频线程私有）
+    std::atomic<bool> finished_{ false };///< 循环是否耗尽（seek 可复位）
 };

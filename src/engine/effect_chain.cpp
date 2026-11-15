@@ -6,12 +6,10 @@
 #include <chrono>
 #include <thread>
 
-// ═══════════════════════════════════════════════
-// 构造 / 生命周期
-// ═══════════════════════════════════════════════
+// ======== 构造与生命周期 ========
 
 EffectChain::EffectChain() {
-    // Vyukov 环初始化：槽 i 的序号从 i 起步（防 ABA 的世代基准）
+    // 初始化 Vyukov 环：槽 i 的序号从 i 开始（作为避免 ABA 的序号基准）
     for (size_t i = 0; i < OP_RING; ++i) {
         ops_[i].seq.store(i, std::memory_order_relaxed);
     }
@@ -19,9 +17,7 @@ EffectChain::EffectChain() {
 
 EffectChain::~EffectChain() = default;
 
-// ═══════════════════════════════════════════════
-// 生产者路径（任意线程，含音频设备线程）
-// ═══════════════════════════════════════════════
+// ======== 生产者路径（任意线程，含音频线程） ========
 
 bool EffectChain::enqueue(Op& op) {
     uint64_t pos = enq_pos_.load(std::memory_order_relaxed);
@@ -35,8 +31,8 @@ bool EffectChain::enqueue(Op& op) {
             if (enq_pos_.compare_exchange_weak(pos, pos + 1,
                                                std::memory_order_release,
                                                std::memory_order_relaxed)) {
-                cell.op = std::move(op);                          // 写负载（仅本槽）
-                cell.seq.store(pos + 1, std::memory_order_release); // 发布
+                cell.op = std::move(op);                            // 写入操作内容（仅本槽）
+                cell.seq.store(pos + 1, std::memory_order_release); // 发布该槽已就绪
                 return true;
             }
         }
@@ -60,8 +56,8 @@ bool EffectChain::add_effect(std::shared_ptr<AudioEffect> fx,
     if (enqueue(op)) return true;
 
     if (!from_audio_thread) {
-        // 非音频线程：轻背压。操作环每缓冲周期必然排空，
-        // 正常一两次重试即可入队
+        // 非音频线程：短暂重试。操作环每个音频缓冲周期都会排空，
+        // 通常重试一两次即可入队
         for (int i = 0; i < MoeAudioCfg::FX_BACKPRESSURE_RETRIES; ++i) {
             std::this_thread::sleep_for(std::chrono::milliseconds(MoeAudioCfg::FX_BACKPRESSURE_MS));
             if (enqueue(op)) return true;
@@ -69,15 +65,15 @@ bool EffectChain::add_effect(std::shared_ptr<AudioEffect> fx,
         return false;
     }
 
-    // 音频线程：不阻塞、不重试。带负载的 op 存入私有暂存，
-    // 由下一次排空移交处置环（命令线程析构）
+    // 音频线程：不阻塞、不重试。带音效对象的操作存入线程私有暂存，
+    // 由下一次排空移交回收队列（之后由命令线程析构）
     if (stash_count_ < STASH_CAP) {
         drop_stash_[stash_count_++] = std::move(op.fx);
         return true;
     }
 
-    // 唯一 RT 兜底：操作环与暂存双重全满（需单缓冲周期 64 个未消费 op
-    // 且 8 次回调内投递失败叠加，现实不可达）——直接析构并留痕。
+    // 音频线程的最终保障处理：操作环与暂存同时满（需要单个缓冲周期内积累 64 个
+    // 未处理操作，并叠加 8 次回调投递失败，实际不可达）——直接析构并记录日志。
     // 此为本类唯一允许音频线程析构对象的路径。
     LL_MOE_CORE_ERROR("EffectChain::add_effect: 操作环与暂存均满，音效被丢弃");
     return false;
@@ -128,9 +124,7 @@ void EffectChain::remove_transients(bool from_audio_thread) {
     LL_MOE_CORE_ERROR("EffectChain::remove_transients: 操作环满，移除一次性效果未提交");
 }
 
-// ═══════════════════════════════════════════════
-// 消费者路径（仅 SDL 音频设备线程）
-// ═══════════════════════════════════════════════
+// ======== 消费者路径（仅音频线程） ========
 
 size_t EffectChain::retire_free() const {
     uint64_t used = ret_tail_.load(std::memory_order_relaxed)
@@ -139,24 +133,24 @@ size_t EffectChain::retire_free() const {
 }
 
 void EffectChain::dispose(std::shared_ptr<AudioEffect> fx) {
-    // 前置不变量：调用方（节流判定/暂存移交）已确保处置环有空位
+    // 前置条件：调用方（限速判定或暂存移交）已确保回收队列有空位
     uint64_t t = ret_tail_.load(std::memory_order_relaxed);
     retire_[t % RETIRE_CAP] = std::move(fx);
     ret_tail_.store(t + 1, std::memory_order_release);
 }
 
 bool EffectChain::applicable(uint64_t pos) const {
-    // 读队首操作类型而不消费：槽负载在 seq 发布后稳定，
-    // 且消费者未推进 deq_pos 前生产者无法复用该槽
+    // 只读取队首操作类型而不取出：槽中的操作内容在 seq 发布后保持稳定，
+    // 且消费者未推进 deq_pos 之前，生产者无法复用该槽
     const Cell& cell = ops_[pos % OP_RING];
 
     switch (cell.op.type) {
     case Op::ADD:
-        // 直接上链无需空位；链满丢弃则需要 1 个处置位
+        // 直接加入生效列表不需要空位；列表已满时丢弃，需要 1 个回收位
         return live_count_ < MAX_LIVE || retire_free() >= 1;
 
     case Op::CLEAR:
-        // 整链移交需要 live_count_ 个处置位
+        // 整链移交需要 live_count_ 个回收位
         return retire_free() >= live_count_;
 
     case Op::COMPACT: {
@@ -185,7 +179,7 @@ void EffectChain::apply(Op& op) {
             live_[live_count_++] = std::move(op.fx);
         }
         else {
-            dispose(std::move(op.fx));   // 链满：音效经处置环丢弃，不泄漏
+            dispose(std::move(op.fx));   // 列表已满：音效经回收队列丢弃，不会泄漏
         }
         break;
 
@@ -230,7 +224,7 @@ void EffectChain::apply(Op& op) {
 
 void EffectChain::drain_and_process(float* buffer, int frames,
                                     int channels, int sample_rate) {
-    // ① 暂存移交处置环（空位不足则留到下轮——暂存为设备线程私有）
+    // 1. 将暂存中的音效移交回收队列（空位不足时留到下一轮；暂存为音频线程私有）
     size_t kept = 0;
     for (size_t i = 0; i < stash_count_; ++i) {
         if (retire_free() >= 1) {
@@ -242,9 +236,9 @@ void EffectChain::drain_and_process(float* buffer, int frames,
     }
     stash_count_ = kept;
 
-    // ② 节流消费操作环：
-    //    可应用性判定必须在推进 deq_pos 之前——判不可应用即停止，
-    //    操作留环、总序原地冻结，下轮从断点续传（环未消费即未丢失）
+    // 2. 限速消费操作环：
+    //    必须先判断操作是否可以应用，再推进 deq_pos。一旦不可应用就停止，
+    //    操作留在环中，提交顺序暂停推进；下一轮从断点继续（未消费的操作不会丢失）。
     for (;;) {
         uint64_t pos = deq_pos_.load(std::memory_order_relaxed);
         Cell& cell = ops_[pos % OP_RING];
@@ -253,19 +247,19 @@ void EffectChain::drain_and_process(float* buffer, int frames,
 
         if (dif < 0) break;                    // 环空
         if (dif > 0) continue;                 // 与生产者推进竞争，重读
-        if (!applicable(pos)) break;           // 节流：op 留环
+        if (!applicable(pos)) break;           // 限速：操作留在环中
 
         if (!deq_pos_.compare_exchange_weak(pos, pos + 1,
                                             std::memory_order_acquire,
                                             std::memory_order_relaxed)) {
             continue;
         }
-        Op op = std::move(cell.op);            // 取负载（消费确立，单消费者无竞争）
+        Op op = std::move(cell.op);            // 取出操作内容（消费已确立，单消费者无竞争）
         cell.seq.store(pos + OP_RING, std::memory_order_release);  // 归还槽位
         apply(op);
     }
 
-    // ③ 遍历处理（此刻链为设备线程私有结构）
+    // 3. 遍历处理（此时生效列表为音频线程私有结构）
     process(buffer, frames, channels, sample_rate);
 }
 
@@ -284,10 +278,10 @@ void EffectChain::process(float* buffer, int frames,
 }
 
 void EffectChain::reset() {
-    // Play_ex 在通道解绑后调用：无并发遍历；不触碰链结构，仅复位音效状态。
-    // 跳过已完成（done）的音效：已完成的效果应交给 compact 移除（消费），
-    // 而非重新武装——否则淡出/淡入类一次性效果会在下次播放被复位后二次
-    // 触发（例：FadeOutEffect 重新淡出并再次停止通道）
+    // Play_ex 在通道解绑后调用：没有并发遍历，不修改列表结构，只复位音效状态。
+    // 跳过已完成（done）的音效：此类效果应由 compact 移除，而不是重新复位；
+    // 否则淡出/淡入类一次性效果会在下次播放时再次触发
+    // （例如 FadeOutEffect 会重新淡出并再次停止通道）。
     for (size_t i = 0; i < live_count_; ++i) {
         if (!live_[i]->is_done()) {
             live_[i]->reset();
@@ -295,12 +289,11 @@ void EffectChain::reset() {
     }
 }
 
-// ═══════════════════════════════════════════════
-// 回收与全清
-// ═══════════════════════════════════════════════
+// ======== 回收与全清 ========
 
 void EffectChain::reclaim() {
-    // 仅命令线程调用：析构退役 fx 的末引用在此线程释放（音频线程永不析构）
+    // 仅命令线程调用：退役音效对象的最后一个引用在此释放并析构；
+    // 音频线程永不析构音效对象。
     uint64_t h = ret_head_.load(std::memory_order_relaxed);
     uint64_t t = ret_tail_.load(std::memory_order_acquire);
     while (h < t) {
@@ -311,15 +304,15 @@ void EffectChain::reclaim() {
 }
 
 void EffectChain::destroy_all() {
-    // 仅在设备已关、命令线程已 join 后调用（模块释放流程），无任何并发。
-    // 复位为初始状态以支持 Free 后再次 Init 复用本对象。
+    // 仅在设备已关闭、命令线程已 join 后调用（模块释放流程），此时没有任何并发。
+    // 复位为初始状态，使本对象可在 Free 后再次 Init 时复用。
     for (size_t i = 0; i < OP_RING; ++i) {
-        ops_[i].op = Op{};                     // 清未提交操作的负载
+        ops_[i].op = Op{};                     // 清空未提交操作的内容
     }
     enq_pos_.store(0, std::memory_order_relaxed);
     deq_pos_.store(0, std::memory_order_relaxed);
     for (size_t i = 0; i < OP_RING; ++i) {
-        ops_[i].seq.store(i, std::memory_order_relaxed);   // Vyukov 世代复位
+        ops_[i].seq.store(i, std::memory_order_relaxed);   // 重置 Vyukov 环的槽序号
     }
 
     for (size_t i = 0; i < live_count_; ++i) {

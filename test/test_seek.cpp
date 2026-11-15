@@ -4,12 +4,12 @@
 // test_seek.cpp — 随机跳转播放（seek）测试
 //
 // 验证 IStreamCursor 游标抽象 + SEEK 命令：
-//   ① Playing 通道 seek → 位置前进、继续播放
-//   ② Paused 通道 seek → 保持 Paused
-//   ③ seek 到末尾 → resume 后自然 Completed
-//   ④ 淡出中 seek → 淡出被取消（通道不停）
-//   ⑤ Stoped 通道 seek → no-op
-//   ⑥ C API：未注册键 → KEY_NOT_FOUND，未播放键 → NOT_PLAYING
+//   1. Playing 通道 seek：位置前进，继续播放
+//   2. Paused 通道 seek：保持 Paused
+//   3. seek 到末尾：resume 后自然 Completed
+//   4. 淡出中 seek：淡出被取消，通道不停
+//   5. Stoped 通道 seek：无操作
+//   6. C API：未注册键返回 KEY_NOT_FOUND，未播放键返回 NOT_PLAYING
 //
 // key "3" = res/bgm/1.mp3（FileStream，可任意 seek，约 329 秒）。
 //
@@ -50,7 +50,7 @@ int main(void) {
 
     const char* key = "3";  // FileStream（可 seek）
 
-    /* ① Playing 通道 seek：位置前进、继续播放 */
+    /* 1. Playing 通道 seek：位置前进，继续播放 */
     eng->Play_ex(key, 0, 1);
     SDL_Delay(300);
     check(eng->get_channel_state(0) == MOE_AudioState::Playing, "播放进入 Playing");
@@ -64,7 +64,7 @@ int main(void) {
     }
     check(moved, "seek 后位置前进（播放继续）");
 
-    /* ①-补：position_ms 语义（seek 后跳变；get_time_ms 仍为累计） */
+    /* 1.1 position_ms 语义（seek 后跳变；get_time_ms 仍为累计） */
     {
         int rate = eng->get_sample_rate();
         check(rate > 0, "设备采样率有效");
@@ -96,7 +96,7 @@ int main(void) {
               "C API get_sample_rate 与 C++ 一致");
     }
 
-    /* ② Paused 通道 seek：保持 Paused */
+    /* 2. Paused 通道 seek：保持 Paused */
     eng->SetChannelPaused(0, true);
     SDL_Delay(100);
     check(eng->get_channel_state(0) == MOE_AudioState::Paused, "暂停进入 Paused");
@@ -108,7 +108,7 @@ int main(void) {
         check(pms >= 59500 && pms <= 60500, "Paused seek 后 position_ms == 目标");
     }
 
-    /* ③ seek 到末尾 → resume 后自然 Completed */
+    /* 3. seek 到末尾：resume 后自然 Completed */
     eng->seek_channel(0, 999999);  // 超长，clamp 到末尾
     eng->SetChannelPaused(0, false);
     bool completed = false;
@@ -120,7 +120,7 @@ int main(void) {
     check(eng->get_channel_position_ms(0) >= eng->get_channel_duration_ms(0) - 100,
           "Completed 后 position_ms == 总时长附近");
 
-    /* ④ 淡出中 seek：淡出被取消（通道不停） */
+    /* 4. 淡出中 seek：淡出被取消，通道不停 */
     eng->Play_ex(key, 0, 1);
     SDL_Delay(300);
     eng->fade_out(key, 1000);  // 1 秒淡出
@@ -130,7 +130,7 @@ int main(void) {
     check(eng->get_channel_state(0) == MOE_AudioState::Playing,
           "淡出中 seek → 淡出被取消、通道继续播放");
 
-    /* ⑤ Stoped 通道 seek：no-op */
+    /* 5. Stoped 通道 seek：无操作 */
     eng->StopChannel(0);
     SDL_Delay(100);
     eng->seek_channel(0, 10000);
@@ -138,7 +138,7 @@ int main(void) {
     check(eng->get_channel_state(0) == MOE_AudioState::Stoped, "Stoped 通道 seek 为 no-op");
     check(eng->get_channel_position_ms(0) == 0, "Stoped 后 position_ms == 0");
 
-    /* ⑥ C API：未注册键 / 未播放键 */
+    /* 6. C API：未注册键与未播放键 */
     check(moe_audio_seek("999", 1000) == MOE_AUDIO_ERR_KEY_NOT_FOUND,
           "未注册键 seek 返回 KEY_NOT_FOUND");
     check(moe_audio_seek(key, 1000) == MOE_AUDIO_ERR_NOT_PLAYING,

@@ -24,7 +24,7 @@
 // #endif
 #define AUDIO_DATA_API
 
-class AudioEngine;// 前向声明
+class AudioEngine;  ///< 前向声明
 
 // ========================================================================
 // AudioDataManager — 音频资源管理器（单例）
@@ -140,20 +140,20 @@ public:
     size_t get_cache_count();
 
     /**
-     * @brief 驱动内部淘汰计时器（仅允许固定单线程调用，与 Timer 契约一致）
-     * @param delta 帧间隔时间，单位毫秒
+     * @brief 驱动内部淘汰计时器（仅允许固定单线程调用，与 Timer 的约定一致）
+     * @param delta 距上次调用的时间，单位毫秒
      */
     void update(long long delta);
 
     /**
-     * @brief 武装淘汰计时器：设定 60s 间隔与到期回调，并清除残留到期标志
-     *        模块 Init（含 Free 后再次 Init）时调用；构造函数亦调用
+     * @brief 设置并启用淘汰计时器：设定 60s 间隔与到期回调，并清除残留到期标志
+     *        模块 Init（含 Free 后再次 Init）时调用；构造函数也会调用
      */
     void arm_eviction_timer();
 
     /**
-     * @brief 消费到期标志并执行淘汰；无到期则零成本返回
-     *        【仅音频引擎命令线程调用】—— 淘汰的单点执行者
+     * @brief 消费到期标志并执行淘汰；无到期时立即返回
+     * @note 【命令线程】调用，是资源淘汰的唯一执行者。
      */
     void poll_eviction();
 
@@ -257,9 +257,9 @@ private:
 
     /**
      * @brief 执行缓存淘汰策略，清理长时间未使用的非活跃资源
-     *        【仅命令线程调用（poll_eviction）】；锁内只做判活跃收集与表删除，
-     *        对象析构在锁外的命令线程发生；引擎缓存引用清理由锁外的
-     *        on_resource_evicting 完成（淘汰方不触碰通道字段）
+     * @note 【命令线程】调用（由 poll_eviction 触发）。锁内只做活跃判定、收集与表删除，
+     *       对象析构在锁外的命令线程发生；引擎缓存引用由锁外的
+     *       on_resource_evicting 清理，淘汰流程不触碰通道字段。
      */
     void evict_inactive_resources();
 

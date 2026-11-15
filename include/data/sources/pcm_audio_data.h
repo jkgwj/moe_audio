@@ -43,7 +43,7 @@ public:
 
     /**
      * @brief 获取当前音频的格式配置
-     * @return SDL音频规格结构体
+     * @return SDL 音频规格结构体
      */
     SDL_AudioSpec get_audio_spec() const override;
 
@@ -93,8 +93,8 @@ public:
     size_t get_data_size() const { return audio_data_.size(); }
 
 private:
-    std::vector<uint8_t> audio_data_;   // PCM原始音频数据缓冲区
-    SDL_AudioSpec audio_spec_{};         // 音频格式规格配置
-    uint64_t total_frames_ = 0;          // 音频总帧数
-    bool is_valid_ = false;              // 音频数据有效性标记
+    std::vector<uint8_t> audio_data_;   ///< PCM 原始音频数据缓冲区
+    SDL_AudioSpec audio_spec_{};        ///< 音频格式规格配置
+    uint64_t total_frames_ = 0;         ///< 音频总帧数
+    bool is_valid_ = false;             ///< 音频数据有效性标记
 };

@@ -153,9 +153,9 @@ public:
     void free() override;
 
 private:
-    SDL_AudioSpec       audio_spec_{};    // 音频输出格式配置
-    GeneratorFunc       generator_;       // 音频数据生成回调函数
-    uint64_t            total_frames_ = 0;// 音频总帧数，0 为无限模式
-    bool                is_valid_ = false;// 实例有效性标记
-    bool                started_ = false;// 音频生成启动状态标记
+    SDL_AudioSpec       audio_spec_{};     ///< 音频输出格式配置
+    GeneratorFunc       generator_;        ///< 音频数据生成回调函数
+    uint64_t            total_frames_ = 0; ///< 音频总帧数，0 表示无限模式
+    bool                is_valid_ = false; ///< 实例有效性标记
+    bool                started_ = false;   ///< 音频生成启动状态标记
 };

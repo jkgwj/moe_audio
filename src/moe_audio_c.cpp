@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 jkgwj
 
-// moe_audio_c.cpp — C API 门面实现（全库唯一 extern "C" 收口）
+// moe_audio_c.cpp — C API 接口层实现（全库唯一 extern "C" 实现单元）
 //
-// 全部函数为对 C++ 引擎的薄转发，无独立业务逻辑。守卫与校验仅做三件事：
-// 初始化状态（g_initialized）、参数合法性、音频线程门禁——错误经
-// set_error() 写入线程局部错误串供 moe_audio_get_last_error() 读取。
+// 全部函数转发到 C++ 引擎，无独立业务逻辑。守卫与校验只做三件事：
+// 初始化状态（g_initialized）、参数合法性、音频线程调用检查。错误经
+// set_error() 写入线程局部错误串，供 moe_audio_get_last_error() 读取。
 //
 // 守卫设计说明：不使用 MoeAudio::GetEngine() 判定初始化状态——
-// 引擎单例内存常驻、指针语义易漂；本层自有 g_initialized 为唯一事实源。
+// 引擎单例内存常驻、指针语义易漂；本层自有 g_initialized 为唯一状态依据。
 
 #include "moe_audio_c.h"
 #include "moe_audio.h"
@@ -28,7 +28,7 @@
 
 namespace {
 
-std::atomic<bool> g_initialized{ false };   // C 层初始化状态唯一事实源
+std::atomic<bool> g_initialized{ false };   // C 层初始化状态依据
 std::mutex g_lifecycle_mutex;               // 生命周期组串行（init/free/suspend/resume）
 thread_local std::string g_last_error;      // 线程局部错误描述
 
@@ -77,7 +77,7 @@ moe_audio_result check_key_registered(AudioEngine* e, const char* key) {
     return MOE_AUDIO_OK;
 }
 
-// 音效添加共通前置：键必须在某个通道上播放（引擎 add_effect 对未播键静默丢弃）
+// 音效添加的共通前置：键必须在某个通道上播放（引擎对未播放的键直接丢弃）
 moe_audio_result check_key_playing(AudioEngine* e, const char* key) {
     if (e->get_channel(key) == -1) {
         set_error("键不在任何通道上播放，音效无处附着: %s", key);
@@ -86,8 +86,8 @@ moe_audio_result check_key_playing(AudioEngine* e, const char* key) {
     return MOE_AUDIO_OK;
 }
 
-// 音频线程门禁：设备级/生命周期函数在 SDL 音频回调线程内调用即拒绝
-// （SDL 设备函数内部取设备锁，实时线程拿锁 = 优先级反转入口）
+// 音频线程调用检查：设备级/生命周期函数在【音频线程】内调用时拒绝
+// （SDL 设备函数内部取设备锁，音频线程拿锁会形成优先级反转）
 // 未初始化时音频线程必然不存在，直接放行——同时避免在 init 路径上
 // 过早构造引擎单例（引擎构造应发生在 MoeAudio::Init 内）
 moe_audio_result reject_audio_thread() {
@@ -105,10 +105,10 @@ moe_audio_result reject_audio_thread() {
 
 extern "C" {
 
-// ── 生命周期 ───────────────────────────────────────────────────
+// ======== 生命周期 ========
 
 moe_audio_result moe_audio_init(const char* manifest_path, const char* unpack_key) {
-    // 门禁必须在拿锁之前：音频线程被拒绝时不得阻塞在 lifecycle 互斥锁上
+    // 线程检查必须在拿锁之前：音频线程被拒绝时不能阻塞在生命周期互斥锁上
     moe_audio_result gate = reject_audio_thread();
     if (gate != MOE_AUDIO_OK) return gate;
 
@@ -144,7 +144,7 @@ moe_audio_result moe_audio_free(void) {
     }
 
     // 提前翻转：拆除期间其余 C 函数立即干净拒绝（而非竞争半拆引擎）。
-    // 结构安全前提：C++ 层从不回调 C API（g_initialized 对 C++ 物理不可见），
+    // 结构安全前提：C++ 层从不回调 C API（g_initialized 对 C++ 无法访问），
     // free 全路径仅调用 C++ 方法与 SDL/日志库
     g_initialized.store(false);
 
@@ -205,7 +205,7 @@ bool moe_audio_is_suspended(void) {
     return AudioEngine::Instance()->IsSuspended();
 }
 
-// ── 走带控制（key 维度）─────────────────────────────────────────
+// ======== 播放控制（key 维度） ========
 
 moe_audio_result moe_audio_play(const char* key, int32_t loop_count) {
     AudioEngine* e = eng_or_error();
@@ -268,7 +268,7 @@ moe_audio_result moe_audio_fade_out(const char* key, int64_t duration_ms) {
     return MOE_AUDIO_OK;
 }
 
-// ── 走带控制（通道维度）─────────────────────────────────────────
+// ======== 播放控制（通道维度） ========
 
 moe_audio_result moe_audio_play_on_channel(const char* key, int32_t channel,
                                             int32_t loop_count) {
@@ -385,7 +385,7 @@ moe_audio_result moe_audio_seek_channel(int32_t channel, int64_t ms) {
     return MOE_AUDIO_OK;
 }
 
-// ── 参数与查询（key 维度）───────────────────────────────────────
+// ======== 参数与查询（key 维度） ========
 
 moe_audio_result moe_audio_set_volume(const char* key, float volume) {
     AudioEngine* e = eng_or_error();
@@ -505,7 +505,7 @@ moe_audio_result moe_audio_get_position_ms(const char* key, int64_t* out_ms) {
     return MOE_AUDIO_OK;
 }
 
-// ── 参数与查询（通道维度）───────────────────────────────────────
+// ======== 参数与查询（通道维度） ========
 
 moe_audio_result moe_audio_set_channel_volume(int32_t channel, float volume) {
     AudioEngine* e = eng_or_error();
@@ -596,7 +596,7 @@ moe_audio_result moe_audio_get_channel_duration_ms(int32_t channel, int64_t* out
     return MOE_AUDIO_OK;
 }
 
-// ── 设备信息 ────────────────────────────────────────────────────
+// ======== 设备信息 ========
 
 moe_audio_result moe_audio_get_sample_rate(int32_t* out_hz) {
     AudioEngine* e = eng_or_error();
@@ -609,7 +609,7 @@ moe_audio_result moe_audio_get_sample_rate(int32_t* out_hz) {
     return MOE_AUDIO_OK;
 }
 
-// ── 键↔通道映射 ────────────────────────────────────────────────
+// ======== 键与通道映射 ========
 
 moe_audio_result moe_audio_get_channel_of(const char* key, int32_t* out_channel) {
     AudioEngine* e = eng_or_error();
@@ -634,7 +634,7 @@ moe_audio_result moe_audio_get_key_of_channel(int32_t channel, char* buf, size_t
     return MOE_AUDIO_OK;
 }
 
-// ── 音效（key 维度）────────────────────────────────────────────
+// ======== 音效（key 维度） ========
 
 moe_audio_result moe_audio_fx_add_echo(const char* key, float delay_ms, float decay) {
     AudioEngine* e = eng_or_error();
@@ -735,7 +735,7 @@ moe_audio_result moe_audio_fx_clear(const char* key) {
     return MOE_AUDIO_OK;
 }
 
-// ── 音效（全局混音后）──────────────────────────────────────────
+// ======== 音效（全局混音后） ========
 
 moe_audio_result moe_audio_fx_global_add_echo(float delay_ms, float decay) {
     AudioEngine* e = eng_or_error();
@@ -797,7 +797,7 @@ moe_audio_result moe_audio_fx_global_clear(void) {
     return MOE_AUDIO_OK;
 }
 
-// ── 音效（通道维度；通道未在播时音效保留，下次播放生效）─────────
+// ======== 音效（通道维度；通道未播放时音效保留，下次播放生效） ========
 
 moe_audio_result moe_audio_fx_add_echo_to_channel(int32_t channel, float delay_ms, float decay) {
     AudioEngine* e = eng_or_error();
@@ -884,7 +884,7 @@ moe_audio_result moe_audio_fx_clear_channel(int32_t channel) {
     return MOE_AUDIO_OK;
 }
 
-// ── 自定义 DSP ─────────────────────────────────────────────────
+// ======== 自定义 DSP ========
 
 moe_audio_result moe_audio_set_postmix_handler(moe_audio_postmix_fn fn, void* user_data) {
     AudioEngine* e = eng_or_error();
@@ -908,7 +908,7 @@ moe_audio_result moe_audio_clear_postmix_handler(void) {
     return MOE_AUDIO_OK;
 }
 
-// ── 同步回调 ───────────────────────────────────────────────────
+// ======== 同步回调 ========
 
 moe_audio_result moe_audio_add_sync_callback(const char* key, int64_t ms,
                                               moe_audio_callback fn, void* user_data) {
@@ -934,7 +934,7 @@ moe_audio_result moe_audio_clear_sync_callbacks(const char* key) {
     return MOE_AUDIO_OK;
 }
 
-// ── 错误与版本 ─────────────────────────────────────────────────
+// ======== 错误与版本 ========
 
 const char* moe_audio_get_last_error(void) {
     return g_last_error.c_str();  // thread_local std::string，永不悬空

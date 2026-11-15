@@ -20,8 +20,8 @@
 // - 接入方在 MoeAudio::Init 之前调用 register_provider() 注册自定义格式；
 // - 引擎内部按清单的 pack 字段调用 find() 获取提供者。
 //
-// 线程安全：全部接口持锁，可在任意线程、任意时刻调用（find 仅出现在
-// 资源加载路径，不在 SDL 音频回调线程上，加锁无实时性代价）。
+// 线程安全：全部接口持锁，可在任意线程、任意时刻调用。find() 只出现在
+// 资源加载路径，不会在【音频线程】调用，因此加锁不影响实时播放。
 //
 // 所有权：内部持有 shared_ptr，find 返回 shared_ptr 拷贝，音频数据对象
 // 持有共享所有权，因此 clear() / 模块释放 / 进程退出均不产生悬空指针。
@@ -67,6 +67,7 @@ public:
 
     /**
      * @brief 当前已注册格式数量
+     * @return 已注册的格式数量
      */
     size_t size() const;
 
@@ -76,6 +77,6 @@ private:
     PackRegistry(const PackRegistry&) = delete;
     PackRegistry& operator=(const PackRegistry&) = delete;
 
-    mutable std::mutex mtx_;                                        // 全接口互斥锁
-    std::map<std::string, std::shared_ptr<IPackProvider>> providers_; // 格式id → 提供者
+    mutable std::mutex mtx_;                                          ///< 全部接口共用的互斥锁
+    std::map<std::string, std::shared_ptr<IPackProvider>> providers_; ///< 格式标识 → 提供者
 };

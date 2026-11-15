@@ -503,10 +503,11 @@ void AudioDataManager::unpin_audio(AudioKey key) {
     pinned_audio_map_.erase(it);
 }
 
-// 过期策略
+// ======== 资源淘汰 ========
 
 void AudioDataManager::evict_inactive_resources() {
-    // ① 锁内：判活跃、收集非活跃条目的共享引用、从表删除（锁内零 free/delete）
+    // 1. 锁内：判断活跃状态，收集非活跃条目的共享引用并从表中删除
+    //    （锁内不调用 free/delete）
     std::vector<std::shared_ptr<AudioBase>> evicted;
     std::vector<AudioKey> evicted_keys;
     {
@@ -525,16 +526,16 @@ void AudioDataManager::evict_inactive_resources() {
         }
     }
 
-    // ② 出锁：逐 key 清引擎缓存条目（淘汰方不触碰通道字段——
-    //    通道持有的共享引用由通道自身生命周期释放）
+    // 2. 释放锁后：逐个键清理引擎缓存条目。淘汰流程不触碰通道字段，
+    //    通道持有的共享引用由通道自身生命周期释放。
     if (engine_) {
         for (const auto& key : evicted_keys) {
             engine_->on_resource_evicting(key);
         }
     }
 
-    // ③ 出锁析构：末引用若仍被通道/调用方持有则对象存活（共享所有权语义），
-    //    否则在此（命令线程、无锁持有）析构
+    // 3. 释放锁后析构：如果最后一个引用仍被通道或调用方持有，对象继续存活；
+    //    否则在命令线程、无锁持有时析构。
     evicted.clear();
 }
 

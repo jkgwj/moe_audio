@@ -97,8 +97,8 @@ void PackagedStreamAudioData::close() {
         reader_->close();
 
 #ifndef NDEBUG
-        // debug 看门狗上报：音频线程 read_bytes 超过 1ms 即违反实时契约
-        // （诊断信息，非故障——见 close 处的延迟上报说明）
+        // Debug 构建的耗时检测：填充线程中的 read_bytes 超过 1ms 时给出告警
+        // （这是诊断信息，不是故障；告警延迟到 close() 统一输出）
         uint64_t worst_ms = worst_read_ns_ / 1000000;
         if (worst_ms > MoeAudioCfg::READ_WATCHDOG_MS) {
             LL_MOE_CORE_WARN(

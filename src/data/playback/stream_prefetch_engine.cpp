@@ -33,7 +33,7 @@ StreamPrefetchEngine::StreamPrefetchEngine(std::unique_ptr<StreamAudioData> curs
 
     chunk_frames_ = MoeAudioCfg::PREFETCH_CHUNK_MS * spec_.freq / 1000;
     ring_frames_  = MoeAudioCfg::PREFETCH_RING_MS  * spec_.freq / 1000;
-    // 硬下限：ring 至少容 2 个 chunk（写一块读一块），否则填充线程与音频线程互相卡
+    // 下限：环形缓冲区至少容纳 2 个 chunk（写一块、读一块），否则填充线程与音频线程会互相等待
     if (ring_frames_ < chunk_frames_ * 2) ring_frames_ = chunk_frames_ * 2;
     if (chunk_frames_ < 1) chunk_frames_ = 1;
     if (ring_frames_  < 1) ring_frames_ = 1;
@@ -65,7 +65,7 @@ void StreamPrefetchEngine::fill_loop() {
     int current_loop = 0;
 
     while (!stop_requested_.load(std::memory_order_acquire)) {
-        // ① seek 重预加载（stop 之后）：重定位游标 + 清 ring（丢旧数据）
+        // 1. seek 后的重新预取：重定位游标并清空环形缓冲区（丢弃旧数据）
         uint64_t gen = seek_generation_.load(std::memory_order_acquire);
         if (gen > processed_gen) {
             uint64_t target = seek_target_.load(std::memory_order_relaxed);
@@ -76,7 +76,7 @@ void StreamPrefetchEngine::fill_loop() {
             seek_processed_.store(gen, std::memory_order_release);  // 再回执
         }
 
-        // ② 直接解码进 ring（acquire_write 返回连续可写帧，0 = ring 满则背压轮询）
+        // 2. 直接解码写入环形缓冲区（acquire_write 返回连续可写帧，0 表示缓冲区已满，轮询等待）
         uint32_t want = static_cast<uint32_t>(chunk_frames_);
         void* dst = nullptr;
         ma_pcm_rb_acquire_write(&ring_, &want, &dst);
@@ -98,8 +98,9 @@ void StreamPrefetchEngine::fill_loop() {
                 cursor_->seek(0);
             }
             else {
-                // 单轮播完：park（不退出），等 seek 复活或 stop；音频线程 drain 完 ring 后
-                // 判 finished() → Completed。park 保证播完后 seek 仍能复活填充线程。
+                // 单轮播完：填充线程停在等待状态（不退出），等待 seek 唤醒或 stop；
+                // 音频线程取完缓冲区数据后判断 finished() → Completed。
+                // 保持线程存活，保证播完后仍可通过 seek 继续预取。
                 finished_.store(true, std::memory_order_release);
                 while (!stop_requested_.load(std::memory_order_acquire)) {
                     if (seek_generation_.load(std::memory_order_acquire) > processed_gen) break;
@@ -118,8 +119,8 @@ uint64_t StreamPrefetchEngine::drain(void* buffer, uint64_t frame_count) {
     while (got < frame_count) {
         uint32_t want = static_cast<uint32_t>(frame_count - got);
         void* src = nullptr;
-        ma_pcm_rb_acquire_read(&ring_, &want, &src);  // want = 连续可读帧（封顶于 wrap 边界）
-        if (want == 0) break;                         // ring 空（underrun 或 finished）
+        ma_pcm_rb_acquire_read(&ring_, &want, &src);  // want = 连续可读帧（上限为回绕边界）
+        if (want == 0) break;                         // 缓冲区空（欠载或已播完）
         std::memcpy(dst + got * bytes_per_frame_, src,
                     static_cast<size_t>(want) * bytes_per_frame_);
         ma_pcm_rb_commit_read(&ring_, want);
@@ -151,10 +152,10 @@ void StreamPrefetchEngine::advance_play_frame(uint64_t n) {
 
 bool StreamPrefetchEngine::seek(uint64_t frame) {
     play_frame_.store(frame, std::memory_order_relaxed);  // 位置同步更新（音频线程已静止）
-    // 注：finished_ 由填充线程在处理 seek 时复位（单一写者），此处不写避免与 park 竞争
+    // 注：finished_ 由填充线程在处理 seek 时复位（单一写者）；此处不写，避免与等待状态竞争
 
-    seek_target_.store(frame, std::memory_order_relaxed);                        // ① 数据先写
-    uint64_t gen = seek_generation_.fetch_add(1, std::memory_order_acq_rel) + 1; // ② 发布代际
+    seek_target_.store(frame, std::memory_order_relaxed);                        // 1. 先写目标位置
+    uint64_t gen = seek_generation_.fetch_add(1, std::memory_order_acq_rel) + 1; // 2. 再发布 seek 请求序号
 
     auto start = std::chrono::steady_clock::now();
     bool warned = false;

@@ -21,9 +21,10 @@
 // 独立实例（独立 reader 与解码状态）；共享所有权持有 provider 的
 // shared_ptr，provider 存活期覆盖本对象存活期，无需关心释放顺序。
 //
-// 线程约束：open()/close() 在命令线程调用；read_frames（内部回调
-// reader 的 read_bytes/seek_bytes）在 SDL 音频回调线程调用，实时
-// 安全性由 reader 实现保证（见 pack_provider.h 契约）。
+// 线程约束：open()/close() 由非音频线程调用（命令线程或同步通道接口的
+// 调用线程）；read_frames 内部调用 reader 的 read_bytes/seek_bytes，
+// 由填充线程执行。读取与解密不在音频线程上，阻塞只会拖慢预取，
+// 不会直接造成音频回调超时（线程要求见 pack_provider.h）。
 // ========================================================================
 class PackagedStreamAudioData : public StreamAudioData {
 public:
@@ -71,7 +72,7 @@ public:
     /**
      * @brief 克隆当前实例，生成拥有独立读取状态的新对象
      * @return 新的流式音频对象独占指针
-     * @note 克隆为浅构造（不打开文件）；reader 在 open() 时创建，
+     * @note 克隆只复制配置，不打开文件；reader 在 open() 时创建，
      *       密钥派生由 provider 内部缓存去重，克隆无需拷贝密钥材料
      */
     std::unique_ptr<StreamAudioData> clone() const override;
@@ -116,22 +117,22 @@ public:
     void free() override;
 
 private:
-    std::string                file_path_;    // 封包文件路径
-    std::string                credential_;   // 解包口令
-    std::shared_ptr<IPackProvider> provider_; // 封包格式提供者（共享所有权）
+    std::string                file_path_;    ///< 封包文件路径
+    std::string                credential_;   ///< 解包口令
+    std::shared_ptr<IPackProvider> provider_; ///< 封包格式提供者（共享所有权）
 
-    std::unique_ptr<IPackStreamReader> reader_;  // 明文字节流读取器（open 时创建）
-    ma_decoder                 decoder_{};    // miniaudio 解码器
-    bool                       decoder_initialized_ = false; // 解码器初始化标记
-    bool                       eof_ = false;   // 音频流结束标记
+    std::unique_ptr<IPackStreamReader> reader_;  ///< 明文字节流读取器（open 时创建）
+    ma_decoder                 decoder_{};       ///< miniaudio 解码器
+    bool                       decoder_initialized_ = false; ///< 解码器初始化标记
+    bool                       eof_ = false;                 ///< 音频流结束标记
 
-    SDL_AudioSpec              output_spec_{}; // 音频输出规格
-    uint64_t                   total_pcm_frames_ = 0; // 音频总 PCM 帧数
-    int                        target_rate_ = 0; // 解码器输出采样率（open 时固定，seek 重初始化复用）
+    SDL_AudioSpec              output_spec_{};               ///< 音频输出规格
+    uint64_t                   total_pcm_frames_ = 0;        ///< 音频总 PCM 帧数
+    int                        target_rate_ = 0;              ///< 解码器输出采样率（open 时固定，seek 重初始化复用）
 
 #ifndef NDEBUG
-    // debug 看门狗：音频线程 read_bytes 最长耗时（纳秒）。
-    // 不在音频线程打日志（避免违反实时契约），close() 时统一上报。
+    // Debug 构建的耗时检测：记录 read_bytes 的最长耗时（纳秒）。
+    // 读取路径不直接打日志，close() 时统一上报。
     uint64_t worst_read_ns_ = 0;
 #endif
 

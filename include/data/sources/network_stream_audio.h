@@ -13,7 +13,7 @@
 // NetworkStreamAudio — 网络音频流
 //
 // 实现网络音频边接收、边播放逻辑，内部采用环形缓冲区解耦网络接收线程
-// 与音频播放线程。网络数据由外部模块负责传输，通过 push_data 接口写入缓冲。
+// 与读取线程（填充线程）。网络数据由外部模块负责传输，通过 push_data 接口写入缓冲。
 // 支持缓冲区欠载回调、流结束标记，具备多线程安全写入能力。
 // ========================================================================
 class NetworkStreamAudio : public StreamAudioData {
@@ -134,18 +134,18 @@ public:
     void free() override;
 
 private:
-    SDL_AudioSpec        audio_spec_{};        // 网络原始音频格式
-    SDL_AudioSpec        output_spec_{};       // 引擎输出音频格式
+    SDL_AudioSpec        audio_spec_{};         ///< 网络原始音频格式
+    SDL_AudioSpec        output_spec_{};        ///< 引擎输出音频格式
 
-    std::vector<uint8_t> ring_buffer_;         // 环形数据缓冲区
-    uint64_t             ring_capacity_ = 0;   // 环形缓冲区总容量(字节)
-    uint64_t             ring_write_pos_ = 0;  // 网络线程写入位置
-    uint64_t             ring_read_pos_ = 0;   // 音频播放线程读取位置
-    std::mutex           buffer_mutex_;         // 缓冲区读写互斥锁
+    std::vector<uint8_t> ring_buffer_;          ///< 环形数据缓冲区
+    uint64_t             ring_capacity_ = 0;    ///< 环形缓冲区总容量（字节）
+    uint64_t             ring_write_pos_ = 0;   ///< 网络线程写入位置
+    uint64_t             ring_read_pos_ = 0;    ///< 读取线程的读取位置
+    std::mutex           buffer_mutex_;         ///< 缓冲区读写互斥锁
 
-    bool                 eof_signaled_ = false; // 外部标记流结束标志
-    bool                 eof_consumed_ = false; // 缓冲区数据已全部读完标志
-    bool                 is_valid_ = false;    // 实例有效性标记
+    bool                 eof_signaled_ = false; ///< 外部标记的流结束标志
+    bool                 eof_consumed_ = false; ///< 缓冲区数据是否已全部读完
+    bool                 is_valid_ = false;     ///< 实例有效性标记
 
-    UnderrunCallback     underrun_callback_;   // 缓冲区欠载回调函数
+    UnderrunCallback     underrun_callback_;    ///< 缓冲区欠载回调函数
 };

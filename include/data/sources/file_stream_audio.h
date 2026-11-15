@@ -108,11 +108,11 @@ private:
      */
     static SDL_AudioFormat _to_sdl_format(ma_format fmt);
 
-    std::string         file_path_;             // 音频文件路径
-    ma_decoder          decoder_{};             // miniaudio 解码器实例
-    bool                decoder_initialized_ = false; // 解码器初始化标记
-    bool                eof_ = false;           // 音频流结束标记
+    std::string         file_path_;                   ///< 音频文件路径
+    ma_decoder          decoder_{};                   ///< miniaudio 解码器实例
+    bool                decoder_initialized_ = false; ///< 解码器初始化标记
+    bool                eof_ = false;                 ///< 音频流结束标记
 
-    SDL_AudioSpec       output_spec_{};         // 音频输出规格配置
-    uint64_t            total_pcm_frames_ = 0;  // 音频总PCM帧数
+    SDL_AudioSpec       output_spec_{};               ///< 音频输出规格配置
+    uint64_t            total_pcm_frames_ = 0;        ///< 音频总 PCM 帧数
 };
