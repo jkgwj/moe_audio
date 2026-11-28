@@ -317,10 +317,10 @@ public:
      * @brief 获取音频设备的实际播放采样率
      *
      * 资源在加载/打开时已重采样到该率，因此它也是所有通道的实际
-     * 播放采样率。设备格式在引擎构造期确定，之后只读。
+     * 播放采样率。设备格式由引擎启动时确定，硬重启后更新。
      * @return 设备采样率(Hz)，设备未初始化时返回 0
      */
-    int get_sample_rate() const { return device_spec_.freq; }
+    int get_sample_rate() const { return device_freq_.load(); }
 
 
     /**
@@ -363,12 +363,71 @@ public:
     bool IsSuspended() const { return device_suspended_.load(); }
 
     /**
+     * @brief 查询引擎命令线程与设备是否处于运行状态
+     * @return 运行中返回 true；Free/启动失败/硬重启失败后为 false
+     */
+    bool IsRunning() const { return is_running_.load(); }
+
+    /**
      * @brief 查询当前线程是否为【音频线程】
      * @return 是音频线程返回 true（音频线程未启动时恒为 false）
      * @note 供 C 接口的线程检查使用：在【音频线程】内调用设备级或生命周期
      *       操作会破坏实时性（SDL 设备函数内部取设备锁，构成优先级反转入口）
      */
     bool IsAudioThread() const;
+
+
+    // ======== 资源重载 / 生命周期控制 ========
+
+    /**
+     * @brief 重置全部运行期播放状态，保留音频设备与命令线程
+     *
+     * 以阻塞命令方式提交到命令线程执行：停止并清空全部通道、引擎音频缓存、
+     * 通道与全局音效链、postmix 回调。命令按队列顺序与播放指令串行；
+     * 执行期间 Play_ex 不再取资源或挂通道。
+     * @return 成功返回 true；引擎未运行、或在【音频线程】/【命令线程】内调用返回 false
+     */
+    bool Reset();
+
+    /**
+     * @brief 拆除并重建音频设备与命令线程
+     *
+     * 先完整拆除（停线程、关设备、清通道/缓存/音效），再重新打开设备并启动
+     * 命令线程。失败时引擎处于完全停止状态（无线程/设备、不持有资源引用），
+     * 可通过 Start()（MoeAudio::Init 会调用）重试。
+     * @return 成功返回 true；设备打开失败或线程自检拒绝返回 false
+     */
+    bool Restart();
+
+    /**
+     * @brief 清空引擎侧音频缓存并推进资源代际
+     *
+     * 资源管理器重注册后调用，使旧资源不再被引擎缓存命中；在途懒加载
+     * 即使晚到也不会把旧对象回填（写入前复核代际）。
+     */
+    void ClearAudioCache();
+
+    /**
+     * @brief 查询是否处于资源重载窗口
+     * @return 重载窗口内返回 true
+     */
+    bool IsReloading() const { return reload_depth_.load() > 0; }
+
+    /**
+     * @brief 资源重载作用域：构造时进入，析构时退出
+     *
+     * 窗口内 Play_ex 拒绝取资源与挂通道。可嵌套（内部使用计数），
+     * 供 MoeAudio 跨“引擎重置 + 注册表替换”两段保持窗口。
+     */
+    class ScopedReload {
+    public:
+        explicit ScopedReload(AudioEngine& engine);
+        ~ScopedReload();
+        ScopedReload(const ScopedReload&) = delete;
+        ScopedReload& operator=(const ScopedReload&) = delete;
+    private:
+        AudioEngine& engine_;
+    };
 
 
     /**
@@ -475,6 +534,18 @@ public:
 #endif
 
 private:
+    friend class MoeAudio;   ///< 模块入口需要调用 Start() 完成初始化/恢复
+
+    /**
+     * @brief 命令完成通知：由等待方持有，命令线程填写结果后唤醒
+     */
+    struct CommandCompletion {
+        std::mutex mutex;                 ///< 结果写入与等待互斥
+        std::condition_variable cv;       ///< 完成唤醒
+        bool done = false;                ///< 命令是否已结束（成功或放弃）
+        bool ok = false;                  ///< 命令执行结果
+    };
+
     /**
      * @brief 私有构造函数，单例模式禁止外部实例化
      */
@@ -495,7 +566,8 @@ private:
         PAUSE,       // 暂停指令
         SET_VOLUME,  // 设置音量指令
         SET_LOOP,    // 设置循环次数指令
-        SEEK         // 跳转播放位置指令
+        SEEK,        // 跳转播放位置指令
+        RESET        // 重置全部运行期播放状态（热更新前使用）
     };
 
     /**
@@ -509,6 +581,8 @@ private:
         float volume;            // 音量参数
         int pause_action;        // PAUSE 命令的期望动作：-1=toggle(旧语义) 0=恢复 1=暂停
         int64_t seek_ms = 0;     // SEEK 命令的目标时间（毫秒；ms→帧在命令线程按源采样率换算）
+        // RESET 的完成通知；其余命令为空。等待方持有；命令被丢弃时置 failed 并唤醒
+        std::shared_ptr<CommandCompletion> completion;
     };
 
 
@@ -532,10 +606,59 @@ private:
 
 
     /**
-     * @brief 初始化 SDL 音频设备与预创建音频流
-     * @return 初始化成功返回 true，失败返回 false
+     * @brief 启动引擎：先打开设备与预创建音频流，成功后再启动命令线程（幂等）
+     * @return 启动成功返回 true；设备打开失败返回 false（成员状态已完整复位）
+     * @note 由构造函数、Restart() 与 MoeAudio::Init 调用；内部持 control_mutex_
+     */
+    bool Start();
+
+    /**
+     * @brief Start() 的持锁版本，调用方必须已持有 control_mutex_
+     * @return 启动成功返回 true
+     */
+    bool start_locked();
+
+    /**
+     * @brief 打开 SDL 音频设备并预创建 32 条音频流（由 start_locked 调用）
+     * @return 初始化成功返回 true；失败时已完整复位部分创建的对象
      */
     bool initialize_audio();
+
+    /**
+     * @brief 查询当前线程是否为【命令线程】
+     * @return 是命令线程返回 true（命令线程未启动时恒为 false）
+     */
+    bool IsCommandThread() const;
+
+    /**
+     * @brief 销毁已创建的 32 条流并关闭设备，复位设备格式快照
+     * @note 调用前不得存在绑定关系；空指针幂等
+     */
+    void release_audio_objects();
+
+    /**
+     * @brief 重置全部运行期播放状态（停播、清缓存、清音效与 postmix）
+     * @note 【命令线程】执行；设备与线程保留，通道音效经操作环异步移除
+     */
+    void reset_runtime_state();
+
+    /**
+     * @brief 拆除运行期资源：通道、流、设备、缓存、音效、队列与计数
+     * @param join_thread 是否先停止并 join 命令线程（调用方禁止在命令线程内传 true）
+     * @note 保留 data_manager_ 注入；结束后引擎处于完全停止状态
+     */
+    void teardown_runtime(bool join_thread);
+
+    /**
+     * @brief 丢弃队列中全部待执行命令，未完成的完成通知统一置失败并唤醒
+     */
+    void abort_pending_commands();
+
+    /**
+     * @brief 丢弃单条命令并通知等待方（调用方持 command_mutex_）
+     * @param cmd 待丢弃命令
+     */
+    static void abandon_command_locked(Command& cmd);
 
 
     /**
@@ -668,10 +791,15 @@ private:
     static constexpr int CLEANUP_INTERVAL = MoeAudioCfg::CLEANUP_INTERVAL;   // 缓存清理时间间隔(帧)
 
 
+    // 生命周期/设备控制锁：串行 Start/Free/Restart/Reset 提交/Suspend/Resume。
+    // 锁序在全体锁的最外层；【命令线程】与【音频线程】禁止获取
+    std::mutex control_mutex_;
+
     std::array<AudioChannel, MAX_CHANNELS> channels_;          // 32路播放通道数组
 
     SDL_AudioDeviceID audio_device_ = 0;                       // SDL 音频设备 ID
-    SDL_AudioSpec device_spec_{};                              // 音频设备格式
+    SDL_AudioSpec device_spec_{};                              // 音频设备格式（初始化/建流/设备回调使用）
+    std::atomic<int> device_freq_{ 0 };                        // 设备采样率快照（供跨线程只读查询）
     std::array<SDL_AudioStream*, MAX_CHANNELS> streams_;       // 预创建的 32 路 SDL 音频流
     std::vector<SDL_AudioStream*> active_streams_;             // 当前处于活跃状态的音频流列表
     std::mutex binding_mutex_;                                 // 流绑定操作互斥锁
@@ -679,6 +807,7 @@ private:
 
     std::atomic<bool> device_suspended_{ false };              // 系统级挂起标志（Suspend/Resume）
     std::atomic<SDL_ThreadID> audio_thread_id_{ 0 };           // 【音频线程】的线程 ID（用于线程检查）
+    std::atomic<SDL_ThreadID> command_thread_id_{ 0 };         // 【命令线程】的线程 ID（用于线程自检）
     std::mutex device_mutex_;                                  // 设备状态转换互斥锁（音频线程禁止获取）
 
     std::vector<uint8_t> temp_buffer_;                         // 音频格式转换临时缓冲区
@@ -687,6 +816,7 @@ private:
 
     std::unordered_map<AudioKey, std::shared_ptr<AudioBase>> audio_cache_;   // 音频数据本地缓存（协同所有权）
     std::mutex cache_mutex_;                                   // 缓存访问互斥锁
+    std::atomic<uint64_t> cache_generation_{ 0 };              // 缓存代际：清缓存时自增，阻止旧对象回填
     std::atomic<int> operations_count_{ 0 };                   // 操作计数，用于缓存清理判断
 
     std::queue<Command> command_queue_;                         // 异步命令队列
@@ -694,10 +824,11 @@ private:
     std::condition_variable command_cv_;                       // 命令队列条件变量(唤醒线程)
     std::thread command_thread_;                                // 命令处理子线程
     std::atomic<bool> is_running_{ false };                    // 引擎运行状态标记
+    std::atomic<int> reload_depth_{ 0 };                       // 资源重载窗口计数（ScopedReload 维护）
 
     EffectChain global_effects_;                               // 全局混音后音效链
     PostMixCallback postmix_callback_;                         // 全局混音后回调函数
     std::mutex postmix_mutex_;                                 // 混音回调访问互斥锁
 
-    double time_per_frame_ms_ = 0.0;                            // 单帧音频时长(毫秒)
+    std::atomic<double> time_per_frame_ms_{ 0.0 };             // 单帧音频时长(毫秒)，跨线程只读
 };

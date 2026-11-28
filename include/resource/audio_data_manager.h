@@ -61,6 +61,40 @@ public:
     void set_unpack_key(const std::string& key);
 
     /**
+     * @brief 预解析的注册表数据（尚未应用到任何资源表）
+     */
+    struct PreparedRegistry {
+        AudioResourceOut manifest;   ///< 已解析的清单内容
+    };
+
+    /**
+     * @brief 解析并校验清单，不修改任何资源状态
+     * @param json_path 清单文件路径
+     * @param out 输出：预解析结果；失败时不写入
+     * @return 解析成功返回 true
+     */
+    bool PrepareRegistry(const std::string& json_path, PreparedRegistry& out);
+
+    /**
+     * @brief 应用预解析清单：整体替换注册表与缓存，并按目标采样率加载常驻资源
+     *
+     * 旧资源只解除引用（不调用 free），由协同所有权在最后一个持有者释放时析构；
+     * 同时清空待处理同步回调并通知引擎失效音频缓存。
+     * @param prepared 预解析结果（所有权移交）
+     * @param sample_rate 目标输出采样率(Hz)，0 = 按源率加载
+     * @return 应用成功返回 true
+     */
+    bool CommitRegistry(PreparedRegistry&& prepared, int sample_rate);
+
+    /**
+     * @brief 解析并立即应用清单（PrepareRegistry + CommitRegistry）
+     * @param json_path 清单文件路径
+     * @param sample_rate 目标输出采样率(Hz)，0 = 按源率加载
+     * @return 成功返回 true
+     */
+    bool ReloadRegistry(const std::string& json_path, int sample_rate);
+
+    /**
      * @brief 注册普通音频资源，仅记录元数据，首次播放时执行懒加载
      * @param key 音频资源唯一标识
      * @param file_path 音频文件路径
@@ -83,16 +117,16 @@ public:
         MOE_AudioType type, const std::string& pack_format = "");
 
     /**
-     * @brief 管理器初始化，批量加载所有已注册的常驻音频资源
+     * @brief 按当前常驻注册表重建常驻缓存（整体替换，不保留已删除的旧键）
      * @param sample_rate 目标输出采样率(Hz)，0 = 按源率加载（不重采样）
      */
     void init(int sample_rate = 0);
 
     /**
-     * @brief 从 JSON 资源清单文件批量读取并注册所有音频资源
+     * @brief 从 JSON 资源清单加载注册表（整体替换现有注册表与缓存）
      * @param json_path 清单文件路径
      * @param sample_rate 目标输出采样率(Hz)，0 = 按源率加载（不重采样）
-     * @return 加载并注册成功返回 true，失败返回 false
+     * @return 解析并应用成功返回 true；解析失败时现有状态不变
      */
     bool load_audio_manifest(const std::string& json_path, int sample_rate = 0);
 

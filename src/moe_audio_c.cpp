@@ -29,7 +29,8 @@
 namespace {
 
 std::atomic<bool> g_initialized{ false };   // C 层初始化状态依据
-std::mutex g_lifecycle_mutex;               // 生命周期组串行（init/free/suspend/resume）
+std::atomic<bool> g_reloading{ false };     // 热更新窗口标志（g_initialized 在窗口内为 false）
+std::mutex g_lifecycle_mutex;               // 生命周期组串行（init/free/suspend/resume/热更新）
 thread_local std::string g_last_error;      // 线程局部错误描述
 
 void set_error(const char* fmt, ...) {
@@ -88,15 +89,63 @@ moe_audio_result check_key_playing(AudioEngine* e, const char* key) {
 
 // 音频线程调用检查：设备级/生命周期函数在【音频线程】内调用时拒绝
 // （SDL 设备函数内部取设备锁，音频线程拿锁会形成优先级反转）
-// 未初始化时音频线程必然不存在，直接放行——同时避免在 init 路径上
-// 过早构造引擎单例（引擎构造应发生在 MoeAudio::Init 内）
+// 初始化之前与 free 拆除之后音频线程必然不存在，直接放行——同时避免在 init
+// 路径上过早构造引擎单例。热更新窗口内 g_initialized 为 false 但音频回调仍存在，
+// 必须照常拒绝，否则回调会阻塞在生命周期锁上，与重载方的流解绑等待互等。
 moe_audio_result reject_audio_thread() {
-    if (!g_initialized.load()) {
+    if (!g_initialized.load() && !g_reloading.load()) {
         return MOE_AUDIO_OK;
     }
-    if (AudioEngine::Instance()->IsAudioThread()) {
+    AudioEngine* engine = MoeAudio::GetEngine();
+    if (engine != nullptr && engine->IsAudioThread()) {
         set_error("音频回调线程内禁止调用设备级/生命周期函数");
         return MOE_AUDIO_ERR_WRONG_THREAD;
+    }
+    return MOE_AUDIO_OK;
+}
+
+// 热更新共通实现：软/硬两种模式共享生命周期守卫与错误语义
+moe_audio_result reload_impl(const char* manifest_path, bool hard) {
+    moe_audio_result gate = reject_audio_thread();
+    if (gate != MOE_AUDIO_OK) return gate;
+
+    std::lock_guard<std::mutex> lock(g_lifecycle_mutex);
+
+    if (!g_initialized.load()) {
+        set_error("引擎未初始化");
+        return MOE_AUDIO_ERR_NOT_INITIALIZED;
+    }
+
+    std::string path = (manifest_path != nullptr && manifest_path[0] != '\0')
+        ? std::string(manifest_path)
+        : MoeAudio::LastManifestPath();
+    if (path.empty()) {
+        set_error("未指定清单路径，且没有上次成功加载的路径可复用");
+        return MOE_AUDIO_ERR_INVALID_ARGUMENT;
+    }
+
+    // 窗口内其余 C 调用统一按未初始化拒绝；C++ 层不依赖该标志。
+    // g_reloading 与 g_initialized 同时为 false 之外的组合保证：
+    // 音频线程检查在窗口内仍然生效（见 reject_audio_thread）
+    g_reloading.store(true);
+    g_initialized.store(false);
+
+    const bool ok = hard ? MoeAudio::RestartAndReload(path)
+                         : MoeAudio::ReloadRegistry(path);
+
+    // 软更新失败时引擎仍可用（旧注册表保留）；硬更新在“清单校验失败”时
+    // 也不会碰引擎，因此以引擎是否仍在运行判断模块是否已拆除：
+    // 只有真正拆除（Restart/Commit 失败）才保持未初始化，等待宿主 init 恢复。
+    AudioEngine* engine = MoeAudio::GetEngine();
+    if (ok || !hard || (engine && engine->IsRunning())) {
+        g_initialized.store(true);
+    }
+    // 最后清除窗口标志：保证音频线程检查一直生效到状态落定
+    g_reloading.store(false);
+
+    if (!ok) {
+        set_error("%s失败: %s", hard ? "硬更新" : "软更新", path.c_str());
+        return MOE_AUDIO_ERR_FAILED;
     }
     return MOE_AUDIO_OK;
 }
@@ -152,24 +201,34 @@ moe_audio_result moe_audio_free(void) {
     return MOE_AUDIO_OK;
 }
 
+moe_audio_result moe_audio_reload_registry(const char* manifest_path) {
+    return reload_impl(manifest_path, false);
+}
+
+moe_audio_result moe_audio_restart_and_reload(const char* manifest_path) {
+    return reload_impl(manifest_path, true);
+}
+
 moe_audio_result moe_audio_update(int64_t delta_ms) {
     moe_audio_result gate = reject_audio_thread();
     if (gate != MOE_AUDIO_OK) return gate;
 
-    if (!g_initialized.load()) {
-        set_error("引擎未初始化");
-        return MOE_AUDIO_ERR_NOT_INITIALIZED;
-    }
-
-    // try_lock 跳拍：init/free/suspend/resume 进行中时放弃本拍并返回 OK，
-    // 宿主持任意线程周期调用也不会阻塞（free 的拆除可长达几十毫秒）。
-    // 拿到锁后 double-check：free 可能在 try_lock 之前已完整执行并翻转变量
+    // try_lock 跳拍：init/free/热更新进行中时放弃本拍并返回 OK，
+    // 宿主持任意线程周期调用也不会阻塞（拆除/常驻解码可长达数百毫秒）。
+    // 必须先于初始化检查：热更新窗口内 g_initialized 为 false，本接口应静默跳过
     if (!g_lifecycle_mutex.try_lock()) {
         return MOE_AUDIO_OK;
     }
 
+    // 拿到锁后 double-check：free 可能在 try_lock 之前已完整执行并翻转变量
+    if (!g_initialized.load()) {
+        g_lifecycle_mutex.unlock();
+        set_error("引擎未初始化");
+        return MOE_AUDIO_ERR_NOT_INITIALIZED;
+    }
+
     AudioDataManager* mgr = MoeAudio::GetManager();
-    if (g_initialized.load() && mgr) {
+    if (mgr) {
         mgr->update(static_cast<long long>(delta_ms));
     }
     g_lifecycle_mutex.unlock();

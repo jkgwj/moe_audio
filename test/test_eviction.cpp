@@ -14,8 +14,8 @@
 // 快进原理：Timer 只累加 delta，update(60000) 一步到期，无需真实等待 60s。
 // 淘汰语义：每 60s 检查一次，清理当下非 Playing/Paused 的资源。
 // 注：本清单无 pinned 条目（全部为 lazy），pinned 常驻路径未被本套件覆盖。
-// 引擎 Free 后再次 Init 的完整重启（设备与命令线程）属于当前限制，
-// 第 2 项只验证计时器的重新设置机制。
+// 引擎 Free 后再次 Init 的完整重启由 test_reload 覆盖；第 2 项只验证
+// 计时器的重新设置机制。
 //
 #include "moe_audio.h"
 #include "resource/audio_data_manager.h"

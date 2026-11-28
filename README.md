@@ -17,6 +17,7 @@
 - **流式播放与预取**：长音频边解码边播放；解码/解密封装在独立的预取线程中，音频线程只做无锁取数。
 - **实时音效**：回声、混响、低通、高通、淡入/淡出，支持单键、指定通道、全局混音后三级作用域，另提供混音后 DSP 回调。
 - **资源清单**：JSON 清单批量注册资源，支持常驻、懒加载、手动管理三种模式，以及基于计时器的缓存淘汰。
+- **资源热更新**：运行期替换资源清单；软更新保留设备/命令线程，硬更新重建设备与线程；支持坏清单零影响与常驻资源自动重载。
 - **可插拔封包格式**：通过 `IPackProvider` / `IPackStreamReader` 接入自定义封包或加密容器，引擎核心不依赖具体格式。
 - **随机跳转（seek）**：支持 Playing/Paused 通道跳转；`get_position_ms` 提供随 seek 跳变、随循环回绕的播放进度。
 - **系统级挂起**：暂停整个音频设备而保留所有通道状态，适合宿主进入后台或丢失音频焦点时使用。
@@ -110,6 +111,7 @@
 - **key 维度的走带命令是异步的**：返回成功只表示命令已入队，通常约 10ms 内执行，立即查询可能仍是旧值。需要确定性时序时使用通道维度接口。
 - **通道维度接口在调用者线程同步执行**，适合混音主控路径。
 - `moe_audio_update()` / `AudioDataManager::update()` 必须由**固定单线程**周期调用，用于驱动资源淘汰；不需要淘汰时可以不调用。
+- **热更新是生命周期级独占操作**：`moe_audio_reload_registry` / `moe_audio_restart_and_reload` 同步阻塞，执行期间其他线程的 C 调用返回 `MOE_AUDIO_ERR_NOT_INITIALIZED`，`update` 返回 OK 跳过。调用方应保证没有其他线程正在使用音频接口。
 
 ---
 
@@ -274,6 +276,7 @@ C API 的约定：
 - 生命周期与操作类函数返回 `moe_audio_result`；状态、布尔与数值查询返回对应类型。失败细节由线程局部的 `moe_audio_get_last_error()` 提供。
 - 字符串统一为 UTF-8、以 NUL 结尾。
 - 回调是“函数指针 + `void* userdata`”，不跨越 C++ 异常和 STL 容器。
+- 热更新：`moe_audio_reload_registry`（保留设备）与 `moe_audio_restart_and_reload`（重建设备）；清单路径传 `NULL` 复用上次成功路径。硬更新失败后需重新 `moe_audio_init`。
 - 跨语言场景应始终以 C API 为稳定边界，C++ 接口不承诺 ABI 稳定。
 
 ---
@@ -368,6 +371,7 @@ MoeAudio::RegisterPackProvider(std::make_unique<MyPackProvider>());
    - 日志：`LL_M::LL_MOE_LOG::LL_MOE_Init()`，进程内只调用一次，必须先于任何会产生日志的库调用。
    - SDL：`SDL_Init(SDL_INIT_AUDIO)` 必须早于 `MoeAudio::Init()` / `moe_audio_init()`。
    - 释放顺序相反：`MoeAudio::Free()` / `moe_audio_free()` 之后才调用 `SDL_Quit()`。
+   - `Free` 后可以再次 `Init`：音频设备与命令线程会重新创建；硬更新失败后也通过 `Init` 恢复（解包口令需重新传入）。
 
 2. **日志初始化是宿主责任**。当前日志接口位于 C++ 侧；纯 C 宿主需要在绑定层（一个 C++ 编译单元）中完成一次初始化，再进入 C API。不要在每帧或每次初始化时重复调用。
 
@@ -383,6 +387,8 @@ MoeAudio::RegisterPackProvider(std::make_unique<MyPackProvider>());
 
 8. **跨语言以 C API 为边界**。C++ 头文件暴露 STL 类型与类布局，不承诺 ABI 稳定；共享库消费方在 Windows 下由头文件自动走 `dllimport`，静态库消费方需定义 `MOE_AUDIO_STATIC`。
 
+9. **热更新与播放互斥**。软更新会强制停止全部播放并清空缓存/音效/postmix；硬更新还会重建音频设备。两者都是同步阻塞操作，应在加载界面或主线程调用，并确保其他线程没有正在使用音频接口。清单先解析后销毁：解析失败时现有状态不变。
+
 ---
 
 ## 测试
@@ -397,6 +403,7 @@ MoeAudio::RegisterPackProvider(std::make_unique<MyPackProvider>());
 | `moe_audio_seek_test` | 随机跳转、位置换算与 seek 语义 |
 | `moe_audio_resample_test` | 源采样率到设备采样率的重采样 |
 | `moe_audio_prefetch_test` | 预取引擎的 drain / seek / loop / underrun |
+| `moe_audio_reload_test` | 软/硬热更新、坏清单零影响、路径复用、挂起态、并发 update、队列灌满、音频线程门禁、Free 后重新 Init |
 
 测试需要本地 `res/` 目录中的清单与音频资源，并通过默认音频设备播放。请在项目根目录运行测试，或让 IDE 将工作目录设为项目根目录。
 

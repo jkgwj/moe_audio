@@ -48,6 +48,34 @@ public:
     static bool RegisterPackProvider(std::unique_ptr<IPackProvider> provider);
 
     /**
+     * @brief 软热更新：保留音频设备与命令线程，重置全部播放状态后重载注册表
+     *
+     * 流程：解析校验新清单 → 引擎重置（停播/清缓存/清音效/postmix）→
+     *       整体替换注册表并自动重载常驻资源。解析失败不影响现有状态。
+     * 同步阻塞；调用期间其他线程不应调用音频接口（生命周期级独占操作）。
+     * @param data_path 新的资源清单路径；空串表示复用上次成功加载的路径
+     * @return 成功返回 true
+     */
+    static bool ReloadRegistry(const std::string& data_path = "");
+
+    /**
+     * @brief 硬更新：拆除并重建音频设备与命令线程，然后重载注册表
+     *
+     * 清单先解析校验：解析失败时设备与现有资源不变。执行阶段失败时模块处于
+     * 未初始化状态（引擎与资源已拆除、封包 provider 保留），宿主需重新调用
+     * Init（解包口令需重新传入）。
+     * @param data_path 新的资源清单路径；空串表示复用上次成功加载的路径
+     * @return 成功返回 true
+     */
+    static bool RestartAndReload(const std::string& data_path = "");
+
+    /**
+     * @brief 获取上次成功加载的资源清单路径
+     * @return 清单路径；尚未成功加载时为空串
+     */
+    static const std::string& LastManifestPath();
+
+    /**
      * @brief 获取音频模块全局计时器
      * 主要用于外部手动驱动资源过期淘汰等定时逻辑
      * @return 计时器对象指针
@@ -90,4 +118,5 @@ private:
     static AudioEngine* eng;    // 音频引擎全局静态实例
     static AudioDataManager* mgr;    // 音频数据管理器全局静态实例
     static Timer* timer;  // 音频模块全局计时器实例
+    static std::string manifest_path_;  // 上次成功加载的资源清单路径
 };

@@ -24,19 +24,14 @@ AudioEngine::AudioEngine() {
 
     for (auto& channel : channels_) {
         channel.clear();
+        channel.stream = nullptr;
     }
     for (auto& stream : streams_) {
         stream = nullptr;
     }
 
-    is_running_.store(true);
-    command_thread_ = std::thread(&AudioEngine::command_processor, this);
-
-    if (!initialize_audio()) {
+    if (!Start()) {
         LL_MOE_CORE_ERROR("AudioEngine: 音频设备初始化失败");
-    }
-    else {
-        LL_MOE_CORE_INFO("AudioEngine: 初始化成功");
     }
 }
 
@@ -71,6 +66,10 @@ void AudioEngine::Play_ex(AudioKey key, int channel, int loop_count) {
         LL_MOE_CORE_ERROR("AudioEngine::Play_ex: 无效的通道号 {}", channel);
         return;
     }
+    if (IsReloading()) {
+        LL_MOE_CORE_WARN("AudioEngine::Play_ex: 资源重载期间拒绝播放");
+        return;
+    }
 
     // 锁外懒加载：get_audio_data 永不在持 setup_mutex 时调用（锁层级）
     std::shared_ptr<AudioBase> audio_data = get_audio_data(key);
@@ -85,9 +84,10 @@ void AudioEngine::Play_ex(AudioKey key, int channel, int loop_count) {
     // 流式：clone + open → StreamPlaybackSource（填充线程 + 环形缓冲）；
     // PCM：PcmPlaybackSource（共享资产 + 帧索引，直读）
     std::shared_ptr<IPlaybackSource> new_source;
+    const int device_rate = device_freq_.load();
     if (auto* stream_src = dynamic_cast<StreamAudioData*>(audio_data.get())) {
         auto new_stream = stream_src->clone();
-        if (!new_stream || !new_stream->open(device_spec_.freq)) {
+        if (!new_stream || !new_stream->open(device_rate)) {
             LL_MOE_CORE_ERROR("AudioEngine::Play_ex: 打开流数据失败");
             return;
         }
@@ -117,9 +117,22 @@ void AudioEngine::Play_ex(AudioKey key, int channel, int loop_count) {
         ch.pre_effects.reset();
     }
 
+    // 重载窗口可能在取资源期间打开：此时放弃挂载，避免把旧代资源接到通道上
+    if (IsReloading()) {
+        LL_MOE_CORE_WARN("AudioEngine::Play_ex: 资源重载期间放弃挂载");
+        return;
+    }
+
     // 第二段：替换播放源（数据字段先写、状态原子量最后写——音频线程读侧协议）
     {
         std::lock_guard<std::mutex> lock(ch.setup_mutex);
+
+        // 与重置/拆除在同一把锁下复核：若重置正在等待本锁，挂载会在其清扫时被移除；
+        // 若重置已先完成，则这里直接放弃，避免接到已销毁的设备/流上
+        if (IsReloading()) {
+            LL_MOE_CORE_WARN("AudioEngine::Play_ex: 资源重载已开始，放弃挂载");
+            return;
+        }
 
         ch.audio_key = key;
 
@@ -308,8 +321,11 @@ void AudioEngine::set_volume(AudioKey key, float dst) {
 void AudioEngine::set_channel_volume(int channel, float dst) {
     if (channel < 0 || channel >= MAX_CHANNELS) return;
     float clamped = std::clamp(dst, 0.0f, 1.0f);
-    channels_[channel].volume.store(clamped);
-    SDL_SetAudioStreamGain(channels_[channel].stream, clamped);
+    AudioChannel& ch = channels_[channel];
+    ch.volume.store(clamped);
+    if (ch.stream) {
+        SDL_SetAudioStreamGain(ch.stream, clamped);
+    }
 }
 
 float AudioEngine::get_volume(AudioKey key) {
@@ -364,8 +380,9 @@ int64_t AudioEngine::get_position_ms(AudioKey key) {
 int64_t AudioEngine::get_channel_position_ms(int channel) {
     if (channel < 0 || channel >= MAX_CHANNELS) return 0;
     uint64_t frames = channels_[channel].read_position.load();  // 原子快照
-    if (time_per_frame_ms_ <= 0.0) return 0;                    // 设备未就绪
-    return static_cast<int64_t>(frames * time_per_frame_ms_);
+    double per_frame_ms = time_per_frame_ms_.load();            // 设备未就绪时为 0
+    if (per_frame_ms <= 0.0) return 0;
+    return static_cast<int64_t>(frames * per_frame_ms);
 }
 
 int AudioEngine::get_time_ms(AudioKey key) {
@@ -376,7 +393,7 @@ int AudioEngine::get_time_ms(AudioKey key) {
 int AudioEngine::get_channel_time_ms(int channel) {
     if (channel < 0 || channel >= MAX_CHANNELS) return 0;
     uint64_t samples = channels_[channel].samples_played.load();
-    return static_cast<int>(samples * time_per_frame_ms_);
+    return static_cast<int>(samples * time_per_frame_ms_.load());
 }
 
 int AudioEngine::get_duration_ms(AudioKey key) {
@@ -411,65 +428,311 @@ int AudioEngine::get_channel_loop_count(int channel) {
 }
 
 void AudioEngine::Free() {
+    if (IsAudioThread() || IsCommandThread()) {
+        LL_MOE_CORE_WARN("AudioEngine::Free: 音频线程/命令线程内禁止调用");
+        return;
+    }
+
     LL_MOE_CORE_INFO("AudioEngine::Free: 正在释放资源");
 
-    is_running_.store(false);
-    command_cv_.notify_all();
-
-    if (command_thread_.joinable()) {
-        command_thread_.join();
-    }
-
-    for (auto& channel : channels_) {
-        std::lock_guard<std::mutex> lock(channel.setup_mutex);
-        channel.clear();
-    }
-
-    // 解绑所有流
-    if (audio_device_ != 0) {
-        SDL_BindAudioStreams(audio_device_, nullptr, 0);
-    }
-
-    // 销毁预创建的流
-    for (auto& stream : streams_) {
-        if (stream) {
-            SDL_DestroyAudioStream(stream);
-            stream = nullptr;
-        }
-    }
-
-    if (audio_device_ != 0) {
-        // 生命周期节点：设备关闭前的最后一次 Pause，不经过 refresh_device_state
-        //（此时命令线程已 join，无并发决策方）
-        SDL_PauseAudioDevice(audio_device_);
-        SDL_CloseAudioDevice(audio_device_);
-        audio_device_ = 0;
-    }
-
-    // 音效链全清：设备已关、命令线程已 join，无任何并发——
-    // 释放操作环、暂存、生效音效列表与回收队列中的全部音效对象
-    for (auto& channel : channels_) {
-        channel.pre_effects.destroy_all();
-    }
-    global_effects_.destroy_all();
-
-    {
-        std::lock_guard<std::mutex> lock(cache_mutex_);
-        audio_cache_.clear();
-    }
-
-    temp_buffer_.clear();
-    temp_buffer_.shrink_to_fit();
+    std::lock_guard<std::mutex> ctrl(control_mutex_);
+    // 与热更新共用重载窗口：并发的 Play_ex 不会把资源挂到正在销毁的通道上
+    ScopedReload reload_scope(*this);
+    teardown_runtime(true);
 
     // 管理器指针已随模块释放流程失效，置空防止 Free 后误用
     data_manager_ = nullptr;
 
-    // 单例不销毁：复位设备相关标志，防止 Free 后再次 Init 带入残留状态
+    LL_MOE_CORE_INFO("AudioEngine::Free: 资源释放完成");
+}
+
+// ======== 生命周期原语 ========
+
+bool AudioEngine::Start() {
+    std::lock_guard<std::mutex> ctrl(control_mutex_);
+    return start_locked();
+}
+
+bool AudioEngine::start_locked() {
+    if (is_running_.load() && audio_device_ != 0) {
+        return true;
+    }
+
+    // 线程在但设备不在：先停线程，保证后续复位无并发。
+    // 即使运行标志已落（上一次拆除中途失败），也要回收可能 joinable 的线程
+    if (is_running_.load()) {
+        is_running_.store(false);
+        command_cv_.notify_all();
+    }
+    if (command_thread_.joinable()) {
+        command_thread_.join();
+    }
+    abort_pending_commands();
+
+    // 启动前完整复位上一次失败/关闭的残留
+    release_audio_objects();
+    active_streams_.clear();
+    {
+        std::lock_guard<std::mutex> lock(command_mutex_);
+        while (!command_queue_.empty()) command_queue_.pop();
+    }
+    operations_count_.store(0);
+    temp_buffer_.clear();
     device_suspended_.store(false);
     audio_device_playing_.store(false);
     audio_thread_id_.store(0);
+    command_thread_id_.store(0);
 
-    LL_MOE_CORE_INFO("AudioEngine::Free: 资源释放完成");
+    // 先开设备：失败时不存在使用空设备 ID 的命令线程
+    if (!initialize_audio()) {
+        return false;
+    }
+
+    is_running_.store(true);
+    try {
+        command_thread_ = std::thread(&AudioEngine::command_processor, this);
+    }
+    catch (...) {
+        // 线程创建失败：回到完全停止状态，避免“运行标志为真但无命令线程”
+        is_running_.store(false);
+        release_audio_objects();
+        LL_MOE_CORE_ERROR("AudioEngine::start_locked: 命令线程创建失败");
+        return false;
+    }
+    LL_MOE_CORE_INFO("AudioEngine: 启动完成");
+    return true;
+}
+
+bool AudioEngine::IsCommandThread() const {
+    SDL_ThreadID id = command_thread_id_.load();
+    return id != 0 && id == SDL_GetCurrentThreadID();
+}
+
+AudioEngine::ScopedReload::ScopedReload(AudioEngine& engine) : engine_(engine) {
+    engine_.reload_depth_.fetch_add(1);
+}
+
+AudioEngine::ScopedReload::~ScopedReload() {
+    engine_.reload_depth_.fetch_sub(1);
+}
+
+void AudioEngine::release_audio_objects() {
+    // 与绑定表更新串行：防止在途 update_stream_bindings 与销毁流交叉
+    std::lock_guard<std::mutex> bind(binding_mutex_);
+
+    // 先解绑全部流，再销毁流与设备；空指针/空设备幂等
+    if (audio_device_ != 0) {
+        SDL_BindAudioStreams(audio_device_, nullptr, 0);
+    }
+    for (int i = 0; i < MAX_CHANNELS; ++i) {
+        if (streams_[i]) {
+            SDL_DestroyAudioStream(streams_[i]);
+            streams_[i] = nullptr;
+        }
+        channels_[i].stream = nullptr;
+        channels_[i].stream_bound = false;
+    }
+    if (audio_device_ != 0) {
+        // 生命周期节点：设备关闭前的最后一次 Pause，不经过 refresh_device_state
+        SDL_PauseAudioDevice(audio_device_);
+        SDL_CloseAudioDevice(audio_device_);
+        audio_device_ = 0;
+    }
+    SDL_zero(device_spec_);
+    device_freq_.store(0);
+    time_per_frame_ms_.store(0.0);
+    active_streams_.clear();
+    audio_device_playing_.store(false);
+    audio_thread_id_.store(0);
+}
+
+void AudioEngine::ClearAudioCache() {
+    // 先推进代际、再清表：早于本点开始的懒加载在写回时必然看到代际变化而放弃，
+    // 不会在清表之后把旧对象回填
+    cache_generation_.fetch_add(1);
+
+    std::unordered_map<AudioKey, std::shared_ptr<AudioBase>> cleared;
+    {
+        std::lock_guard<std::mutex> lock(cache_mutex_);
+        cleared.swap(audio_cache_);
+    }
+    cleared.clear();
+}
+
+bool AudioEngine::Reset() {
+    if (IsAudioThread() || IsCommandThread()) {
+        LL_MOE_CORE_WARN("AudioEngine::Reset: 音频线程/命令线程内禁止调用");
+        return false;
+    }
+
+    std::lock_guard<std::mutex> ctrl(control_mutex_);
+    if (!is_running_.load()) {
+        LL_MOE_CORE_WARN("AudioEngine::Reset: 引擎未运行");
+        return false;
+    }
+
+    ScopedReload reload_scope(*this);
+
+    auto completion = std::make_shared<CommandCompletion>();
+    {
+        std::lock_guard<std::mutex> lock(command_mutex_);
+        // 热更新使排队中的播放指令全部失效：丢弃并释放等待方
+        while (!command_queue_.empty()) {
+            Command dropped = std::move(command_queue_.front());
+            command_queue_.pop();
+            abandon_command_locked(dropped);
+        }
+        Command cmd{};
+        cmd.type = CommandType::RESET;
+        cmd.channel = -1;
+        cmd.completion = completion;
+        command_queue_.push(std::move(cmd));
+        command_cv_.notify_all();
+    }
+
+    std::unique_lock<std::mutex> lock(completion->mutex);
+    completion->cv.wait(lock, [&completion]() { return completion->done; });
+    return completion->ok;
+}
+
+bool AudioEngine::Restart() {
+    if (IsAudioThread() || IsCommandThread()) {
+        LL_MOE_CORE_WARN("AudioEngine::Restart: 音频线程/命令线程内禁止调用");
+        return false;
+    }
+
+    std::lock_guard<std::mutex> ctrl(control_mutex_);
+    ScopedReload reload_scope(*this);
+
+    // 已完全停止：直接启动（Start 内部会完整复位）
+    if (!is_running_.load() && audio_device_ == 0) {
+        return start_locked();
+    }
+
+    is_running_.store(false);
+    command_cv_.notify_all();
+    if (command_thread_.joinable()) {
+        command_thread_.join();
+    }
+    abort_pending_commands();
+
+    teardown_runtime(false);
+    return start_locked();
+}
+
+void AudioEngine::reset_runtime_state() {
+    {
+        // 冻结全部通道写者：状态先落、解绑等设备锁，再动播放源。
+        // 32 个 setup_mutex 不会与其它多锁持有者交叉（其它路径至多持一把）
+        std::array<std::unique_lock<std::mutex>, MAX_CHANNELS> locks;
+        for (int i = 0; i < MAX_CHANNELS; ++i) {
+            locks[i] = std::unique_lock<std::mutex>(channels_[i].setup_mutex);
+            channels_[i].state.store(MOE_AudioState::Stoped);
+            channels_[i].is_active.store(false);
+            channels_[i].pending_seek_gen_.store(0);
+            channels_[i].seek_hold_deadline_.store(0);
+            channels_[i].fade_out_done.store(false);
+        }
+        update_stream_bindings();
+
+        for (int i = 0; i < MAX_CHANNELS; ++i) {
+            channels_[i].clear();
+            if (channels_[i].stream) {
+                // channel.clear() 只复位原子音量，SDL 增益需要显式同步
+                SDL_SetAudioStreamGain(channels_[i].stream, MoeAudioCfg::DEFAULT_VOLUME);
+            }
+            // 设备仍在运行，不 destroy_all：经操作环移除，在下个回调边界生效
+            channels_[i].pre_effects.clear(false);
+        }
+    }
+
+    global_effects_.clear(false);
+    {
+        std::lock_guard<std::mutex> lock(postmix_mutex_);
+        postmix_callback_ = nullptr;
+    }
+
+    ClearAudioCache();
+    operations_count_.store(0);
+
+    // 设备状态由唯一的 refresh 决策点收敛（无活跃通道即暂停）
+    refresh_device_state();
+}
+
+void AudioEngine::teardown_runtime(bool join_thread) {
+    if (join_thread) {
+        is_running_.store(false);
+        command_cv_.notify_all();
+        if (command_thread_.joinable()) {
+            command_thread_.join();
+        }
+    }
+    abort_pending_commands();
+
+    {
+        // 冻结全部通道写者，保住“状态→解绑→清源”的顺序
+        std::array<std::unique_lock<std::mutex>, MAX_CHANNELS> locks;
+        for (int i = 0; i < MAX_CHANNELS; ++i) {
+            locks[i] = std::unique_lock<std::mutex>(channels_[i].setup_mutex);
+            channels_[i].state.store(MOE_AudioState::Stoped);
+            channels_[i].is_active.store(false);
+            channels_[i].pending_seek_gen_.store(0);
+            channels_[i].seek_hold_deadline_.store(0);
+            channels_[i].fade_out_done.store(false);
+        }
+        update_stream_bindings();   // 解绑；等设备锁，确保无在途音频回调
+
+        for (int i = 0; i < MAX_CHANNELS; ++i) {
+            channels_[i].clear();
+        }
+        // 持锁销毁流与设备，避免窗口内被同步通道接口重新挂载
+        release_audio_objects();
+    }
+
+    // 设备已关、命令线程已停：可安全析构全部音效对象
+    for (auto& channel : channels_) {
+        channel.pre_effects.destroy_all();
+    }
+    global_effects_.destroy_all();
+    {
+        std::lock_guard<std::mutex> lock(postmix_mutex_);
+        postmix_callback_ = nullptr;
+    }
+
+    ClearAudioCache();
+    {
+        std::lock_guard<std::mutex> lock(command_mutex_);
+        while (!command_queue_.empty()) command_queue_.pop();
+    }
+    active_streams_.clear();
+    operations_count_.store(0);
+    temp_buffer_.clear();
+    temp_buffer_.shrink_to_fit();
+
+    // 单例不销毁：复位全部标志，防止再次 Start 带入残留状态
+    device_suspended_.store(false);
+    audio_device_playing_.store(false);
+    audio_thread_id_.store(0);
+    command_thread_id_.store(0);
+}
+
+void AudioEngine::abort_pending_commands() {
+    std::lock_guard<std::mutex> lock(command_mutex_);
+    while (!command_queue_.empty()) {
+        Command cmd = std::move(command_queue_.front());
+        command_queue_.pop();
+        abandon_command_locked(cmd);
+    }
+}
+
+void AudioEngine::abandon_command_locked(Command& cmd) {
+    if (!cmd.completion) return;
+    {
+        std::lock_guard<std::mutex> lock(cmd.completion->mutex);
+        cmd.completion->done = true;
+        cmd.completion->ok = false;
+    }
+    cmd.completion->cv.notify_all();
 }
 
 // ======== 音效 ========
@@ -647,12 +910,12 @@ bool AudioEngine::initialize_audio() {
     if (!SDL_GetAudioDeviceFormat(audio_device_, &device_spec_, nullptr)) {
         LL_MOE_CORE_ERROR("AudioEngine::init: 获取音频设备格式失败: {}",
             SDL_GetError());
-        SDL_CloseAudioDevice(audio_device_);
-        audio_device_ = 0;
+        release_audio_objects();
         return false;
     }
 
-    time_per_frame_ms_ = 1000.0 / device_spec_.freq;
+    device_freq_.store(device_spec_.freq);
+    time_per_frame_ms_.store(1000.0 / device_spec_.freq);
 
     // 预创建 32 个 SDL_AudioStream，全部指向设备输出格式
     for (int i = 0; i < MAX_CHANNELS; ++i) {
@@ -660,13 +923,8 @@ bool AudioEngine::initialize_audio() {
         if (!streams_[i]) {
             LL_MOE_CORE_ERROR("AudioEngine::init: 创建音频流 {} 失败: {}",
                 i, SDL_GetError());
-            // 清理已创建的流
-            for (int j = 0; j < i; ++j) {
-                SDL_DestroyAudioStream(streams_[j]);
-                streams_[j] = nullptr;
-            }
-            SDL_CloseAudioDevice(audio_device_);
-            audio_device_ = 0;
+            // 统一走设备/流释放：已创建的流、通道指针与设备一并复位
+            release_audio_objects();
             return false;
         }
         channels_[i].stream = streams_[i];
@@ -693,11 +951,12 @@ bool AudioEngine::initialize_audio() {
 void AudioEngine::update_stream_bindings() {
     std::lock_guard<std::mutex> lock(binding_mutex_);
 
-    // 构建新的绑定列表
+    // 构建新的绑定列表（设备拆除期间 streams_ 可能为空，跳过）
     std::vector<SDL_AudioStream*> new_bindings;
     for (int i = 0; i < MAX_CHANNELS; ++i) {
         if (channels_[i].is_active.load() &&
-            channels_[i].state.load() == MOE_AudioState::Playing) {
+            channels_[i].state.load() == MOE_AudioState::Playing &&
+            streams_[i] != nullptr) {
             new_bindings.push_back(streams_[i]);
             channels_[i].stream_bound = true;
         }
@@ -741,7 +1000,12 @@ void AudioEngine::update_stream_bindings() {
         SDL_UnbindAudioStreams(to_unbind.data(), static_cast<int>(to_unbind.size()));
     }
     if (!to_bind.empty()) {
-        SDL_BindAudioStreams(audio_device_, to_bind.data(), static_cast<int>(to_bind.size()));
+        if (audio_device_ != 0) {
+            SDL_BindAudioStreams(audio_device_, to_bind.data(), static_cast<int>(to_bind.size()));
+        }
+        else {
+            LL_MOE_CORE_WARN("AudioEngine::update_stream_bindings: 设备未就绪，跳过绑定");
+        }
     }
 
     active_streams_ = std::move(new_bindings);
@@ -813,6 +1077,12 @@ void AudioEngine::refresh_device_state() {
     // 音频回调线程禁止进入本函数（device_mutex_ 构成优先级反转入口）。
     std::lock_guard<std::mutex> lock(device_mutex_);
 
+    // 设备拆除/启动失败期间：不向空设备下发状态转换
+    if (audio_device_ == 0) {
+        audio_device_playing_.store(false);
+        return;
+    }
+
     bool should_run = !device_suspended_.load() && any_channel_playing();
 
     if (should_run && !audio_device_playing_.load()) {
@@ -826,11 +1096,13 @@ void AudioEngine::refresh_device_state() {
 }
 
 void AudioEngine::Suspend() {
+    std::lock_guard<std::mutex> ctrl(control_mutex_);
     device_suspended_.store(true);
     refresh_device_state();
 }
 
 void AudioEngine::Resume() {
+    std::lock_guard<std::mutex> ctrl(control_mutex_);
     device_suspended_.store(false);
     refresh_device_state();
 }
@@ -843,6 +1115,7 @@ bool AudioEngine::IsAudioThread() const {
 // ======== 命令处理线程 ========
 
 void AudioEngine::command_processor() {
+    command_thread_id_.store(SDL_GetCurrentThreadID());
     LL_MOE_CORE_INFO("AudioEngine: 命令处理线程已启动");
 
     while (is_running_.load()) {
@@ -855,11 +1128,12 @@ void AudioEngine::command_processor() {
                 [this]() { return !command_queue_.empty() || !is_running_.load(); });
 
             if (!command_queue_.empty()) {
-                cmd = command_queue_.front();
+                cmd = std::move(command_queue_.front());
                 command_queue_.pop();
                 has_command = true;
             }
         }
+        command_cv_.notify_all();   // 唤醒可能的入队等待方（队列空位相关）
 
         if (has_command) {
             process_command(cmd);
@@ -885,6 +1159,8 @@ void AudioEngine::command_processor() {
         }
     }
 
+    command_thread_id_.store(0);
+    abort_pending_commands();   // 退出前释放全部等待方，避免永久挂起
     LL_MOE_CORE_INFO("AudioEngine: 命令处理线程正在退出");
 }
 
@@ -951,7 +1227,9 @@ void AudioEngine::process_command(const Command& cmd) {
         if (ch != -1) {
             float clamped = std::clamp(cmd.volume, 0.0f, 1.0f);
             channels_[ch].volume.store(clamped);
-            SDL_SetAudioStreamGain(channels_[ch].stream, clamped);
+            if (channels_[ch].stream) {
+                SDL_SetAudioStreamGain(channels_[ch].stream, clamped);
+            }
         }
         break;
     }
@@ -1027,6 +1305,27 @@ void AudioEngine::process_command(const Command& cmd) {
             auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now().time_since_epoch()).count();
             channel.seek_hold_deadline_.store(now + MoeAudioCfg::PREFETCH_SEEK_STUCK_MS);
+        }
+        break;
+    }
+
+    case CommandType::RESET: {
+        bool ok = false;
+        try {
+            reset_runtime_state();
+            ok = true;
+        }
+        catch (...) {
+            LL_MOE_CORE_ERROR("AudioEngine: RESET 命令执行异常");
+        }
+        // 无论成功与否都必须唤醒等待方，避免 Reset() 永久阻塞
+        if (cmd.completion) {
+            {
+                std::lock_guard<std::mutex> lock(cmd.completion->mutex);
+                cmd.completion->done = true;
+                cmd.completion->ok = ok;
+            }
+            cmd.completion->cv.notify_all();
         }
         break;
     }
@@ -1198,7 +1497,7 @@ void AudioEngine::handle_stream_data(AudioChannel* channel,
     channel->samples_played.store(new_samples);
 
     // 检查定时回调
-    uint64_t current_time_ms = static_cast<uint64_t>(new_samples * time_per_frame_ms_);
+    uint64_t current_time_ms = static_cast<uint64_t>(new_samples * time_per_frame_ms_.load());
     int channel_id = static_cast<int>(channel - channels_.data());
     check_sync_callbacks(channel_id, current_time_ms);
 
@@ -1342,6 +1641,8 @@ void AudioEngine::execute_pending_callbacks(int channel_id) {
 // ======== 音频数据管理 ========
 
 std::shared_ptr<AudioBase> AudioEngine::get_audio_data(AudioKey key) {
+    const uint64_t generation = cache_generation_.load();
+
     {   // 1. 锁内查缓存（短暂持锁）；命中时也执行 flush，确保待处理回调能到达 AudioBase
         std::lock_guard<std::mutex> lock(cache_mutex_);
         auto it = audio_cache_.find(key);
@@ -1358,12 +1659,14 @@ std::shared_ptr<AudioBase> AudioEngine::get_audio_data(AudioKey key) {
     // 2. 锁外懒加载：锁顺序只剩 map→cache 一个方向。
     //    管理器在 map 锁内幂等——并发两次未命中时，后到者命中先到者刚创建的对象，
     //    返回同一实例。
-    std::shared_ptr<AudioBase> data = data_manager_->get_audio_data(key, device_spec_.freq);
+    std::shared_ptr<AudioBase> data = data_manager_->get_audio_data(key, device_freq_.load());
     if (!data || !data->is_valid()) return nullptr;
 
-    {   // 3. 锁内写缓存；并发写入同一对象时覆盖无害
+    {   // 3. 锁内写缓存；若期间发生过清缓存则放弃写入（旧代对象不回填）
         std::lock_guard<std::mutex> lock(cache_mutex_);
-        audio_cache_[key] = data;
+        if (cache_generation_.load() == generation) {
+            audio_cache_[key] = data;
+        }
     }
     return data;
 }

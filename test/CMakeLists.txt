@@ -123,6 +123,25 @@ set_target_properties(${PREFETCH_NAME} PROPERTIES
     VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 )
 
+# ======== 资源注册表热更新 / 引擎硬重启测试（test_reload.cpp，C++） ========
+
+set(RELOAD_NAME moe_audio_reload_test)
+
+add_executable(${RELOAD_NAME}
+    test_reload.cpp
+)
+
+target_link_libraries(${RELOAD_NAME} PRIVATE
+    moe_audio
+    moe_audio_includes
+    moe_audio_compile_options
+    SDL3::SDL3
+)
+
+set_target_properties(${RELOAD_NAME} PROPERTIES
+    VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+)
+
 # ======== 测试资源同步（构建时复制 res/ 到输出目录） ========
 # copy_directory_if_different（CMake ≥ 3.26）：仅复制有变化的文件，
 # 避免 114MB 资源每次构建全量拷贝。
@@ -143,7 +162,8 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/res")
                 ${EVICT_NAME}
                 ${SEEK_NAME}
                 ${RESAMPLE_NAME}
-                ${PREFETCH_NAME})
+                ${PREFETCH_NAME}
+                ${RELOAD_NAME})
             if(TARGET ${_test_target})
                 add_dependencies(${_test_target} moe_audio_sync_res)
             endif()

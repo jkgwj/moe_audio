@@ -37,25 +37,36 @@ AudioDataManager* AudioDataManager::Instance() {
 }
 
 void AudioDataManager::Free() {
-    std::lock_guard<std::mutex> lock(map_mutex_);
+    {
+        std::lock_guard<std::mutex> lock(map_mutex_);
 
-    // 释放普通缓存
-    for (auto& pair : audio_map_) {
-        if (pair.second) {
-            pair.second->free();
+        // 释放普通缓存
+        for (auto& pair : audio_map_) {
+            if (pair.second) {
+                pair.second->free();
+            }
+        }
+        audio_map_.clear();
+
+        // 释放常驻缓存
+        for (auto& pair : pinned_audio_map_) {
+            if (pair.second) {
+                pair.second->free();
+            }
+        }
+        pinned_audio_map_.clear();
+
+        registry_.clear();
+        pinned_registry_.clear();
+        manual_audio_map_.clear();
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(pending_sync_mutex_);
+        while (!pending_sync_callbacks_.empty()) {
+            pending_sync_callbacks_.pop();
         }
     }
-    audio_map_.clear();
-
-    // 释放常驻缓存
-    for (auto& pair : pinned_audio_map_) {
-        if (pair.second) {
-            pair.second->free();
-        }
-    }
-    pinned_audio_map_.clear();
-
-    registry_.clear();
 
     eviction_timer_.Free();
     evict_due_.store(false);
@@ -150,54 +161,136 @@ bool AudioDataManager::register_pinned_audio(AudioKey key, const std::string& fi
 // 初始化：加载所有常驻资源
 
 void AudioDataManager::init(int sample_rate) {
-    std::lock_guard<std::mutex> lock(map_mutex_);
+    // 先取注册表快照，锁外解码，最后整体替换常驻缓存
+    std::vector<std::pair<AudioKey, AudioResourceEntry>> entries;
+    {
+        std::lock_guard<std::mutex> lock(map_mutex_);
+        entries.reserve(pinned_registry_.size());
+        for (const auto& pair : pinned_registry_) {
+            entries.push_back(pair);
+        }
+    }
 
-    for (const auto& pair : pinned_registry_) {
-        const auto& entry = pair.second;
-
+    std::unordered_map<AudioKey, std::shared_ptr<AudioBase>> new_pinned;
+    for (const auto& [key, entry] : entries) {
         AudioBase* audio = create_audio_source(entry, sample_rate);
 
         if (audio && audio->is_valid()) {
-            pinned_audio_map_[pair.first].reset(audio);
-            LL_MOE_INFO("AudioDataManager::init: 常驻资源加载成功 key={}", pair.first);
+            new_pinned[key].reset(audio);
+            LL_MOE_INFO("AudioDataManager::init: 常驻资源加载成功 key={}", key);
         } else {
-            LL_MOE_ERROR("AudioDataManager::init: 常驻资源加载失败 key={}", pair.first);
+            LL_MOE_ERROR("AudioDataManager::init: 常驻资源加载失败 key={}", key);
             delete audio;
         }
     }
 
-    LL_MOE_INFO("AudioDataManager::init: 常驻资源初始化完成，共加载 {} 个",
-                pinned_audio_map_.size());
+    std::unordered_map<AudioKey, std::shared_ptr<AudioBase>> old;
+    size_t loaded = 0;
+    {
+        std::lock_guard<std::mutex> lock(map_mutex_);
+        old.swap(pinned_audio_map_);
+        pinned_audio_map_ = std::move(new_pinned);
+        loaded = pinned_audio_map_.size();
+    }
+    // 锁外析构：旧常驻对象若仍被通道/宿主持有则继续存活（协同所有权）
+    old.clear();
+
+    LL_MOE_INFO("AudioDataManager::init: 常驻资源初始化完成，共加载 {} 个", loaded);
 }
 
-bool AudioDataManager::load_audio_manifest(const std::string& json_path,
-                                           int sample_rate) {
+bool AudioDataManager::PrepareRegistry(const std::string& json_path,
+                                       PreparedRegistry& out) {
     auto manifest = parse_audio_manifest(json_path);
     if (!manifest) {
-        LL_MOE_ERROR("AudioDataManager::load_audio_manifest: 解析清单失败");
+        LL_MOE_ERROR("AudioDataManager::PrepareRegistry: 解析清单失败 '{}'", json_path);
         return false;
     }
+    out.manifest = std::move(*manifest);
+    return true;
+}
 
-    for (auto& [mod, res_data] : manifest->ResourceMap) {
-        for (auto& entry : res_data.data) {
-            std::string full_path = manifest->BasePath + entry.file_path;
+bool AudioDataManager::CommitRegistry(PreparedRegistry&& prepared, int sample_rate) {
+    const AudioResourceOut& manifest = prepared.manifest;
 
-            switch (mod) {
-            case _AudioMgrMod::Pinned:
-                register_pinned_audio(entry.key, full_path, entry.type, entry.pack_format);
-                break;
-            case _AudioMgrMod::Lazy:
-            case _AudioMgrMod::Manual:
-                register_audio(entry.key, full_path, entry.type, entry.pack_format);
-                break;
+    // 1. 锁外构建新注册表与常驻缓存（解码可能较慢，不持 map 锁）
+    std::unordered_map<AudioKey, AudioResourceEntry> new_registry;
+    std::unordered_map<AudioKey, AudioResourceEntry> new_pinned_registry;
+    for (const auto& [mod, res_data] : manifest.ResourceMap) {
+        for (const auto& entry : res_data.data) {
+            AudioResourceEntry full = entry;
+            full.file_path = manifest.BasePath + entry.file_path;
+
+            if (mod == _AudioMgrMod::Pinned) {
+                new_pinned_registry[full.key] = std::move(full);
+            } else {
+                // Lazy / Manual 均按普通懒加载资源登记
+                new_registry[full.key] = std::move(full);
             }
         }
     }
 
-    init(sample_rate);
+    std::unordered_map<AudioKey, std::shared_ptr<AudioBase>> new_pinned;
+    for (const auto& [key, entry] : new_pinned_registry) {
+        AudioBase* audio = create_audio_source(entry, sample_rate);
+        if (audio && audio->is_valid()) {
+            new_pinned[key].reset(audio);
+        } else {
+            LL_MOE_ERROR("AudioDataManager::CommitRegistry: 常驻资源加载失败 key={}", key);
+            delete audio;
+        }
+    }
 
-    LL_MOE_INFO("AudioDataManager::load_audio_manifest: 清单加载完成 '{}'", json_path);
+    // 2. 整体替换：锁内 swap，旧容器锁外析构（不调用 free，靠协同所有权）
+    std::unordered_map<AudioKey, std::shared_ptr<AudioBase>> old_normal;
+    std::unordered_map<AudioKey, std::shared_ptr<AudioBase>> old_pinned;
+    size_t lazy_count = 0;
+    size_t pinned_count = 0;
+    {
+        std::lock_guard<std::mutex> lock(map_mutex_);
+        old_normal.swap(audio_map_);
+        old_pinned.swap(pinned_audio_map_);
+        registry_ = std::move(new_registry);
+        pinned_registry_ = std::move(new_pinned_registry);
+        pinned_audio_map_ = std::move(new_pinned);
+        manual_audio_map_.clear();
+        evict_due_.store(false);
+        lazy_count = registry_.size();
+        pinned_count = pinned_registry_.size();
+    }
+    old_normal.clear();
+    old_pinned.clear();
+
+    // 3. 旧代未消费的同步回调不继承到新注册表
+    {
+        std::lock_guard<std::mutex> lock(pending_sync_mutex_);
+        while (!pending_sync_callbacks_.empty()) {
+            pending_sync_callbacks_.pop();
+        }
+    }
+
+    // 4. 引擎侧缓存失效（含代际推进，阻止在途懒加载回填旧对象）
+    if (engine_) {
+        engine_->ClearAudioCache();
+    }
+
+    eviction_timer_.restrat();
+
+    LL_MOE_INFO("AudioDataManager::CommitRegistry: 注册表替换完成，lazy={}，pinned={}",
+                lazy_count, pinned_count);
     return true;
+}
+
+bool AudioDataManager::ReloadRegistry(const std::string& json_path, int sample_rate) {
+    PreparedRegistry prepared;
+    if (!PrepareRegistry(json_path, prepared)) {
+        return false;
+    }
+    return CommitRegistry(std::move(prepared), sample_rate);
+}
+
+bool AudioDataManager::load_audio_manifest(const std::string& json_path,
+                                           int sample_rate) {
+    return ReloadRegistry(json_path, sample_rate);
 }
 
 // 引擎核心接口

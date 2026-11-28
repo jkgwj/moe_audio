@@ -30,7 +30,7 @@
  *    引擎原子快照。key 维度的 get_position_ms 需先查通道，seek 期间可能
  *    短暂等待；UI 高频查询请使用通道维度。
  * 5. moe_audio_update：仅允许固定单线程周期调用（驱动资源淘汰计时器）。
- *    生命周期操作（init/free/suspend/resume）进行中时跳过本次调用并返回 OK；
+ *    生命周期操作（init/free/suspend/resume/热更新）进行中时跳过本次调用并返回 OK；
  *    计时器到期后由库内部命令线程执行淘汰（延迟不超过 10ms）。
  * 6. 同步回调（add_sync_callback 注册的 fn）在【音频线程】触发：
  *    回调内禁止阻塞、加锁、磁盘或网络 I/O，以及一切设备级/生命周期函数
@@ -45,6 +45,9 @@
  * - moe_audio_free 之后仅允许 init / free / suspend / resume /
  *   get_last_error / get_version / is_suspended；其余调用返回
  *   MOE_AUDIO_ERR_NOT_INITIALIZED。
+ * - 热更新接口要求引擎已初始化；执行期间其他调用返回
+ *   MOE_AUDIO_ERR_NOT_INITIALIZED，moe_audio_update 返回 OK 跳过本拍。
+ *   硬更新失败后模块按未初始化处理，需用 moe_audio_init 恢复并重新传入解包口令。
  * - 失败细节通过 moe_audio_get_last_error() 获取（线程局部）。
  */
 // ======== 导出宏 ========
@@ -166,6 +169,26 @@ extern "C" {
      * @return true 已全局挂起，false 正常运行
      */
     MOE_AUDIO_API bool moe_audio_is_suspended(void);
+
+    /**
+     * @brief 软热更新资源注册表：保留音频设备与命令线程
+     * 同步阻塞。先解析校验清单；成功后停止全部播放、清空通道/缓存/音效/postmix，
+     * 整体替换注册表并自动重载常驻资源。解析失败时现有资源与播放状态不变。
+     * 执行期间其他线程调用返回 MOE_AUDIO_ERR_NOT_INITIALIZED，update 返回 OK 跳过。
+     * @param manifest_path 资源清单路径；NULL 或空串表示复用上次成功加载的路径
+     * @return 操作结果码
+     */
+    MOE_AUDIO_API moe_audio_result moe_audio_reload_registry(const char* manifest_path);
+
+    /**
+     * @brief 硬更新：拆除并重建音频设备与命令线程，然后重载资源注册表
+     * 同步阻塞。封包格式 provider 保留、解包口令沿用；成功后全部运行期状态重置。
+     * 清单先解析校验：解析失败时设备与现有资源不变。执行阶段（设备重建/注册表应用）
+     * 失败时模块处于未初始化状态，需重新调用 moe_audio_init 恢复（口令需重新传入）。
+     * @param manifest_path 资源清单路径；NULL 或空串表示复用上次成功加载的路径
+     * @return 操作结果码
+     */
+    MOE_AUDIO_API moe_audio_result moe_audio_restart_and_reload(const char* manifest_path);
 
     // ======== 播放控制（key 维度；play/stop/pause/resume 为异步命令） ========
     /**
