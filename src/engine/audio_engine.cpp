@@ -885,7 +885,7 @@ void AudioEngine::execute_command(const std::string& cmd,
 
 bool AudioEngine::initialize_audio() {
     if (!SDL_WasInit(SDL_INIT_AUDIO)) {
-        if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
+        if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
             LL_MOE_CORE_ERROR("AudioEngine::init: SDL音频子系统初始化失败: {}",
                 SDL_GetError());
             return false;
